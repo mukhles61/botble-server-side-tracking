@@ -1,0 +1,11 @@
+{
+    "name": "botble/server-side-tracking",
+    "description": "Server-side Meta CAPI and GA4 tracking with COD fake order protection for Botble/Shofy.",
+    "type": "package",
+    "autoload": {
+        "psr-4": {
+            "BotbleServerSideTracking\\Plugin\\": "src/"
+        }
+    },
+    "require": {}
+}

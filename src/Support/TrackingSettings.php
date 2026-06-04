@@ -1,0 +1,110 @@
+<?php
+
+namespace BotbleServerSideTracking\Plugin\Support;
+
+use Illuminate\Support\Str;
+
+class TrackingSettings
+{
+    public const PREFIX = 'botble_sst_';
+
+    public const DEFAULTS = [
+        'enabled' => false,
+        'debug_mode' => false,
+        'environment' => 'production',
+        'log_retention_days' => 30,
+        'enable_event_logs' => true,
+        'meta_enabled' => false,
+        'meta_pixel_id' => '',
+        'meta_capi_token' => '',
+        'meta_graph_version' => 'v21.0',
+        'meta_test_event_code' => '',
+        'meta_test_mode' => false,
+        'meta_server_page_view' => true,
+        'meta_server_view_content' => true,
+        'meta_server_add_to_cart' => true,
+        'meta_server_initiate_checkout' => true,
+        'meta_server_purchase' => true,
+        'ga4_enabled' => false,
+        'ga4_measurement_id' => '',
+        'ga4_api_secret' => '',
+        'ga4_debug_mode' => false,
+        'ga4_send_purchase' => true,
+        'ga4_send_non_purchase_server_events' => false,
+        'disable_browser_purchase' => true,
+        'purchase_on_payment_completed' => true,
+        'purchase_on_order_processing' => false,
+        'purchase_on_order_completed' => false,
+        'purchase_manual_only' => false,
+        'browser_inject_pixel_base' => true,
+        'browser_inject_events' => true,
+        'browser_add_event_id' => true,
+        'browser_send_server_copy' => true,
+        'browser_plugin_manage_meta' => true,
+        'secret_endpoint_token' => '',
+        'allowed_domains' => '',
+        'require_json_post' => true,
+        'block_public_purchase' => true,
+        'rate_limit_per_minute' => 60,
+    ];
+
+    public function all(): array
+    {
+        $values = [];
+
+        foreach (self::DEFAULTS as $key => $default) {
+            $values[$key] = setting(self::PREFIX . $key, $default);
+        }
+
+        return $values;
+    }
+
+    public function get(string $key, mixed $default = null): mixed
+    {
+        return setting(self::PREFIX . $key, self::DEFAULTS[$key] ?? $default);
+    }
+
+    public function bool(string $key, bool $default = false): bool
+    {
+        return filter_var($this->get($key, $default), FILTER_VALIDATE_BOOL);
+    }
+
+    public function int(string $key, int $default = 0): int
+    {
+        return (int) $this->get($key, $default);
+    }
+
+    public function save(array $input): void
+    {
+        $data = [];
+
+        foreach (self::DEFAULTS as $key => $default) {
+            if (is_bool($default)) {
+                $data[self::PREFIX . $key] = array_key_exists($key, $input);
+                continue;
+            }
+
+            if (in_array($key, ['meta_capi_token', 'ga4_api_secret'], true) && empty($input[$key])) {
+                $data[self::PREFIX . $key] = $this->get($key, $default);
+                continue;
+            }
+
+            $data[self::PREFIX . $key] = $input[$key] ?? $default;
+        }
+
+        if (! $data[self::PREFIX . 'secret_endpoint_token']) {
+            $data[self::PREFIX . 'secret_endpoint_token'] = Str::random(40);
+        }
+
+        setting()->set($data)->save();
+    }
+
+    public function allowedDomains(): array
+    {
+        return collect(preg_split('/[\r\n,]+/', (string) $this->get('allowed_domains', '')))
+            ->map(fn ($domain) => trim(Str::lower($domain)))
+            ->filter()
+            ->values()
+            ->all();
+    }
+}
