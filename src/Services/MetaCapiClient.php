@@ -22,9 +22,11 @@ class MetaCapiClient
         }
 
         $payload = ['data' => [$event], 'access_token' => $token];
+        $returnedPayload = ['data' => [$event], 'access_token' => '***redacted***'];
 
         if ($this->settings->bool('meta_test_mode') && $this->settings->get('meta_test_event_code')) {
             $payload['test_event_code'] = $this->settings->get('meta_test_event_code');
+            $returnedPayload['test_event_code'] = $payload['test_event_code'];
         }
 
         try {
@@ -34,10 +36,10 @@ class MetaCapiClient
                 'status' => $response->status(),
                 'body' => $response->body(),
                 'success' => $response->successful(),
-                'payload' => $payload,
+                'payload' => $returnedPayload,
             ];
         } catch (\Throwable $exception) {
-            return ['status' => null, 'body' => null, 'success' => false, 'error' => $exception->getMessage(), 'payload' => $payload];
+            return ['status' => null, 'body' => null, 'success' => false, 'error' => $exception->getMessage(), 'payload' => $returnedPayload];
         }
     }
 }

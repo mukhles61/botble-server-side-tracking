@@ -29,10 +29,10 @@ class Ga4Client
                 'status' => $response->status(),
                 'body' => $response->body(),
                 'success' => $response->status() === 204,
-                'payload' => $payload + ['api_secret' => $secret],
+                'payload' => $payload,
             ];
         } catch (\Throwable $exception) {
-            return ['status' => null, 'body' => null, 'success' => false, 'error' => $exception->getMessage(), 'payload' => $payload + ['api_secret' => $secret]];
+            return ['status' => null, 'body' => null, 'success' => false, 'error' => $exception->getMessage(), 'payload' => $payload];
         }
     }
 }
