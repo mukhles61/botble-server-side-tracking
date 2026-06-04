@@ -77,6 +77,10 @@
             </div>
         @endif
 
+        @if ($licenseWarning)
+            <div class="sst-alert">{{ $licenseWarning }}</div>
+        @endif
+
         @foreach ($groups as $title => $fields)
             <section class="sst-section">
                 <h2>{{ $title }}</h2>

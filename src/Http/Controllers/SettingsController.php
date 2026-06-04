@@ -5,6 +5,7 @@ namespace BotbleServerSideTracking\Plugin\Http\Controllers;
 use Botble\Base\Http\Controllers\BaseController;
 use Botble\Ecommerce\Models\Order;
 use BotbleServerSideTracking\Plugin\Services\BrowserEventService;
+use BotbleServerSideTracking\Plugin\Services\LicenseService;
 use BotbleServerSideTracking\Plugin\Services\PayloadBuilder;
 use BotbleServerSideTracking\Plugin\Services\PurchaseSender;
 use BotbleServerSideTracking\Plugin\Services\MetaCapiClient;
@@ -14,13 +15,16 @@ use Illuminate\Support\Str;
 
 class SettingsController extends BaseController
 {
-    public function edit(TrackingSettings $settings)
+    public function edit(TrackingSettings $settings, LicenseService $license)
     {
+        $license->checkRemoteIfDue();
+
         page_title()->setTitle('Server Side Tracking Settings');
 
         return view('plugins/botble-server-side-tracking::settings.index', [
             'settings' => $settings->all(),
             'duplicateRisk' => (bool) setting('facebook_pixel_id') || (bool) setting('facebook_pixel_enabled'),
+            'licenseWarning' => $license->warning(),
         ]);
     }
 

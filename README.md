@@ -42,6 +42,34 @@ Botble Server Side Tracking is a Botble CMS plugin for server-side Meta Conversi
 
 3. Open the admin panel and configure the plugin settings.
 
+## License Activation
+
+Production tracking requires an active license. Open:
+
+```text
+Admin > Botble Server Side Tracking > License
+```
+
+Use the default license server URL:
+
+```text
+https://license.mshp.me
+```
+
+Enter the license key, optionally enter the licensed email, and click **Activate License**. The plugin sends the license key, product slug `botble-server-side-tracking`, normalized domain, site URL, and plugin version to the license server. The license key is stored only in protected Botble settings and is never printed into frontend JavaScript.
+
+Use **Refresh License Status** to check the live server on demand. Use **Deactivate License** before moving the license to another domain.
+
+The command below is safe for cPanel cron and only checks when the configured interval is due:
+
+```bash
+php artisan botble-sst:license-check
+```
+
+The default check interval is 24 hours. Normal Meta/GA4 tracking uses the cached local license status and does not call the license server for every event.
+
+If the license server is unreachable, the plugin uses the last successful check date. Tracking can continue in grace status until the hard-stop window expires. Expired, suspended, invalid, product inactive, or domain mismatch responses disable tracking immediately while keeping settings and logs visible.
+
 ## Activation
 
 You can activate the plugin from Botble Admin > Plugins, or with Artisan:
@@ -124,6 +152,8 @@ GA4 Purchase uses the Botble order code as `transaction_id`. Duplicate Purchase 
 - If Meta events fail, verify Pixel ID, server access credential, Graph API version, and test event code.
 - If GA4 does not show Purchase, confirm the Measurement ID, API secret, debug mode, and that the response status is 204.
 - If duplicate browser events appear, confirm old manual tracking scripts are disabled and only one Pixel integration is managing browser events.
+- If tracking is disabled by license, open the License page and refresh the status. Check the license message, licensed domain, last checked time, and last successful check time.
+- If the site is in grace status, confirm the server can reach `https://license.mshp.me` and run `php artisan botble-sst:license-check --force`.
 
 ## Update Safety
 

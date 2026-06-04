@@ -8,6 +8,39 @@ class TrackingSettings
 {
     public const PREFIX = 'botble_sst_';
 
+    public const LICENSE_SERVER_URL = 'https://license.mshp.me';
+
+    public const PRODUCT_SLUG = 'botble-server-side-tracking';
+
+    public const LICENSE_POLICY_DEFAULTS = [
+        'check_interval_hours' => 24,
+        'grace_period_days' => 7,
+        'hard_stop_days' => 14,
+        'request_timeout_seconds' => 5,
+    ];
+
+    public const LICENSE_KEYS = [
+        'license_enabled',
+        'license_server_url',
+        'license_key',
+        'license_email',
+        'product_slug',
+        'licensed_domain',
+        'activation_id',
+        'license_status',
+        'license_message',
+        'expires_at',
+        'lifetime',
+        'activation_limit',
+        'activations_used',
+        'last_checked_at',
+        'last_successful_check_at',
+        'check_interval_hours',
+        'grace_period_days',
+        'hard_stop_days',
+        'request_timeout_seconds',
+    ];
+
     public const DEFAULTS = [
         'enabled' => false,
         'debug_mode' => false,
@@ -46,6 +79,25 @@ class TrackingSettings
         'require_json_post' => true,
         'block_public_purchase' => true,
         'rate_limit_per_minute' => 60,
+        'license_enabled' => true,
+        'license_server_url' => self::LICENSE_SERVER_URL,
+        'license_key' => '',
+        'license_email' => '',
+        'product_slug' => self::PRODUCT_SLUG,
+        'licensed_domain' => '',
+        'activation_id' => '',
+        'license_status' => 'inactive',
+        'license_message' => '',
+        'expires_at' => '',
+        'lifetime' => false,
+        'activation_limit' => '',
+        'activations_used' => '',
+        'last_checked_at' => '',
+        'last_successful_check_at' => '',
+        'check_interval_hours' => 24,
+        'grace_period_days' => 7,
+        'hard_stop_days' => 14,
+        'request_timeout_seconds' => 5,
     ];
 
     public function all(): array
@@ -79,12 +131,16 @@ class TrackingSettings
         $data = [];
 
         foreach (self::DEFAULTS as $key => $default) {
+            if (in_array($key, self::LICENSE_KEYS, true)) {
+                continue;
+            }
+
             if (is_bool($default)) {
                 $data[self::PREFIX . $key] = array_key_exists($key, $input);
                 continue;
             }
 
-            if (in_array($key, ['meta_capi_token', 'ga4_api_secret'], true) && empty($input[$key])) {
+            if (in_array($key, ['meta_capi_token', 'ga4_api_secret', 'license_key'], true) && empty($input[$key])) {
                 $data[self::PREFIX . $key] = $this->get($key, $default);
                 continue;
             }

@@ -10,9 +10,11 @@ use Botble\Ecommerce\Events\OrderPlacedEvent;
 use Botble\Ecommerce\Models\Order;
 use Botble\Payment\Models\Payment;
 use BotbleServerSideTracking\Plugin\Listeners\SaveOrderTrackingPayload;
+use BotbleServerSideTracking\Plugin\Console\Commands\LicenseCheckCommand;
 use BotbleServerSideTracking\Plugin\Observers\OrderObserver;
 use BotbleServerSideTracking\Plugin\Observers\PaymentObserver;
 use BotbleServerSideTracking\Plugin\Services\FrontendScriptRenderer;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Event;
 
 class BotbleServerSideTrackingServiceProvider extends ServiceProvider
@@ -35,6 +37,14 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
             ->loadRoutes()
             ->loadMigrations();
 
+        if ($this->app->runningInConsole()) {
+            $this->commands([LicenseCheckCommand::class]);
+        }
+
+        $this->app->afterResolving(Schedule::class, function (Schedule $schedule): void {
+            $schedule->command('botble-sst:license-check')->daily();
+        });
+
         DashboardMenu::default()->beforeRetrieving(function (): void {
             DashboardMenu::registerItem([
                 'id' => 'cms-plugins-botble-server-side-tracking',
@@ -50,6 +60,7 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
                 ['dashboard', 'Dashboard', 'ti ti-dashboard', 1],
                 ['logs', 'Logs', 'ti ti-list-details', 2],
                 ['settings', 'Settings', 'ti ti-settings', 3],
+                ['license', 'License', 'ti ti-key', 4],
             ] as [$route, $name, $icon, $priority]) {
                 DashboardMenu::registerItem([
                     'id' => 'cms-plugins-botble-server-side-tracking-' . $route,

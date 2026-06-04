@@ -7,8 +7,13 @@
         .sst-table { width: 100%; min-width: 900px; }
         .sst-table th, .sst-table td { padding: 10px 12px; border-bottom: 1px solid #edf2f7; vertical-align: top; }
         .sst-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .sst-alert { padding: 12px 14px; border-radius: 8px; background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; margin-bottom: 14px; }
         @media (max-width: 768px) { .sst-filters { grid-template-columns: 1fr; } }
     </style>
+
+    @if ($licenseWarning)
+        <div class="sst-alert">{{ $licenseWarning }}</div>
+    @endif
 
     <form class="sst-filters" method="get">
         <input class="form-control" name="event_name" value="{{ request('event_name') }}" placeholder="Event name">

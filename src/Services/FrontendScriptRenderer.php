@@ -6,13 +6,13 @@ use BotbleServerSideTracking\Plugin\Support\TrackingSettings;
 
 class FrontendScriptRenderer
 {
-    public function __construct(protected TrackingSettings $settings)
+    public function __construct(protected TrackingSettings $settings, protected LicenseService $license)
     {
     }
 
     public function render(): string
     {
-        if (! $this->settings->bool('enabled') || ! $this->settings->bool('browser_inject_events')) {
+        if (! $this->settings->bool('enabled') || ! $this->settings->bool('browser_inject_events') || ! $this->license->canTrack()) {
             return '';
         }
 

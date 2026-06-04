@@ -12,6 +12,7 @@
         .sst-table-wrap { overflow-x: auto; background: #fff; border: 1px solid #dbe3ef; border-radius: 8px; }
         .sst-table { width: 100%; min-width: 760px; }
         .sst-table th, .sst-table td { padding: 10px 12px; border-bottom: 1px solid #edf2f7; vertical-align: top; }
+        .sst-alert { padding: 12px 14px; border-radius: 8px; background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; }
         @media (max-width: 768px) { .sst-head { display: grid; } .sst-grid { grid-template-columns: 1fr; } }
     </style>
 
@@ -19,10 +20,15 @@
         <div class="sst-head">
             <h1 class="sst-title">Botble Server Side Tracking</h1>
             <div>
+                <a class="btn btn-light" href="{{ route('botble-server-side-tracking.license') }}"><i class="ti ti-key"></i> License</a>
                 <a class="btn btn-primary" href="{{ route('botble-server-side-tracking.settings') }}"><i class="ti ti-settings"></i> Settings</a>
                 <a class="btn btn-light" href="{{ route('botble-server-side-tracking.logs') }}"><i class="ti ti-list-details"></i> Logs</a>
             </div>
         </div>
+
+        @if ($licenseWarning)
+            <div class="sst-alert">{{ $licenseWarning }}</div>
+        @endif
 
         <div class="sst-grid">
             @foreach ([

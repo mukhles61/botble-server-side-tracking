@@ -64,6 +64,32 @@ Route::group(['namespace' => 'BotbleServerSideTracking\Plugin\Http\Controllers']
                 'as' => 'settings.test',
                 'permission' => 'botble-server-side-tracking.settings',
             ]);
+
+            Route::get('license', [
+                'uses' => 'LicenseController@edit',
+                'as' => 'license',
+                'permission' => 'botble-server-side-tracking.license',
+            ]);
+            Route::post('license', [
+                'uses' => 'LicenseController@update',
+                'as' => 'license.update',
+                'permission' => 'botble-server-side-tracking.license',
+            ]);
+            Route::post('license/activate', [
+                'uses' => 'LicenseController@activate',
+                'as' => 'license.activate',
+                'permission' => 'botble-server-side-tracking.license',
+            ]);
+            Route::post('license/refresh', [
+                'uses' => 'LicenseController@refresh',
+                'as' => 'license.refresh',
+                'permission' => 'botble-server-side-tracking.license',
+            ]);
+            Route::post('license/deactivate', [
+                'uses' => 'LicenseController@deactivate',
+                'as' => 'license.deactivate',
+                'permission' => 'botble-server-side-tracking.license',
+            ]);
         });
     });
 });

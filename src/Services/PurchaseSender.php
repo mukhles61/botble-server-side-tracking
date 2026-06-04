@@ -14,7 +14,8 @@ class PurchaseSender
         protected PayloadBuilder $builder,
         protected MetaCapiClient $meta,
         protected Ga4Client $ga4,
-        protected EventLogService $logs
+        protected EventLogService $logs,
+        protected LicenseService $license
     ) {
     }
 
@@ -22,6 +23,21 @@ class PurchaseSender
     {
         if (! $this->settings->bool('enabled')) {
             return ['sent' => false, 'reason' => 'Plugin disabled'];
+        }
+
+        if (! $this->license->canTrack()) {
+            $reason = $this->license->skipReason();
+            $orderCode = (string) $order->code;
+
+            if ($this->settings->bool('meta_enabled') && $this->settings->bool('meta_server_purchase')) {
+                $this->logs->skipped('meta', 'Purchase', $reason, $orderCode, $order->id, $orderCode);
+            }
+
+            if ($this->settings->bool('ga4_enabled') && $this->settings->bool('ga4_send_purchase')) {
+                $this->logs->skipped('ga4', 'purchase', $reason, $orderCode, $order->id, $orderCode);
+            }
+
+            return ['sent' => false, 'reason' => $reason];
         }
 
         if ($this->settings->bool('purchase_manual_only') && $trigger !== 'manual') {

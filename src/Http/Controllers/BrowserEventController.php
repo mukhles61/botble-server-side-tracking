@@ -31,6 +31,8 @@ class BrowserEventController extends BaseController
 
         $result = $service->handle($request);
 
-        return response()->json($result, $result['accepted'] ? 202 : 422);
+        $status = $result['accepted'] ? 202 : (str_starts_with((string) ($result['reason'] ?? ''), 'license_') ? 403 : 422);
+
+        return response()->json($result, $status);
     }
 }

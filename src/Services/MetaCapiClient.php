@@ -7,12 +7,16 @@ use Illuminate\Support\Facades\Http;
 
 class MetaCapiClient
 {
-    public function __construct(protected TrackingSettings $settings)
+    public function __construct(protected TrackingSettings $settings, protected LicenseService $license)
     {
     }
 
     public function send(array $event): array
     {
+        if (! $this->license->canTrack()) {
+            return ['status' => null, 'body' => $this->license->skipReason(), 'success' => false, 'error' => $this->license->skipReason()];
+        }
+
         $pixelId = trim((string) $this->settings->get('meta_pixel_id'));
         $token = trim((string) $this->settings->get('meta_capi_token'));
         $version = trim((string) $this->settings->get('meta_graph_version', 'v21.0')) ?: 'v21.0';

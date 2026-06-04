@@ -1,6 +1,14 @@
 @extends('core/base::layouts.master')
 
 @section('content')
+    <style>
+        .sst-alert { padding: 12px 14px; border-radius: 8px; background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; margin-bottom: 14px; }
+    </style>
+
+    @if ($licenseWarning)
+        <div class="sst-alert">{{ $licenseWarning }}</div>
+    @endif
+
     <div class="card">
         <div class="card-body">
             <h3>Log #{{ $log->id }}</h3>
