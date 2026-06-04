@@ -1,5 +1,7 @@
 # Botble Server Side Tracking
 
+![Botble Server Side Tracking](resources/images/marketplace-thumbnail.png)
+
 Botble Server Side Tracking is a Botble CMS plugin for server-side Meta Conversions API and GA4 Measurement Protocol tracking. It is designed for Botble Ecommerce stores that need safer purchase tracking, browser event deduplication, and protection against fake COD order conversion noise.
 
 ## What It Does
@@ -18,6 +20,11 @@ Botble Server Side Tracking is a Botble CMS plugin for server-side Meta Conversi
 - Botble Payment plugin active for payment-completed Purchase tracking.
 - Meta Pixel ID and Meta server access credential for Meta server events.
 - GA4 Measurement ID and GA4 API secret for GA4 server Purchase events.
+
+## Support
+
+- Email: [info@mshp.me](mailto:info@mshp.me)
+- WhatsApp: +8801707931900
 
 ## Installation
 
