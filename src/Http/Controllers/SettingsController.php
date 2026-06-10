@@ -15,17 +15,27 @@ use Illuminate\Support\Str;
 
 class SettingsController extends BaseController
 {
-    public function edit(TrackingSettings $settings, LicenseService $license)
+    public function edit(TrackingSettings $settings)
     {
-        $license->checkRemoteIfDue();
-
         page_title()->setTitle('Server Side Tracking Settings');
 
         return view('plugins/botble-server-side-tracking::settings.index', [
             'settings' => $settings->all(),
             'duplicateRisk' => (bool) setting('facebook_pixel_id') || (bool) setting('facebook_pixel_enabled'),
-            'licenseWarning' => $license->warning(),
+            'licenseWarning' => $this->licenseWarning(),
         ]);
+    }
+
+    protected function licenseWarning(): ?string
+    {
+        try {
+            $license = app(LicenseService::class);
+            $license->checkRemoteIfDue();
+
+            return $license->warning();
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     public function update(Request $request, TrackingSettings $settings)

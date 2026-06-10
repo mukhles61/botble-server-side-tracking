@@ -9,6 +9,7 @@
         'expired', 'suspended', 'invalid', 'domain_not_activated', 'domain_mismatch', 'product_inactive', 'activation_limit_reached' => 'sst-badge--danger',
         default => 'sst-badge--inactive',
     };
+    $canTrack = (bool) ($canTrack ?? false);
     $trackingClass = $canTrack ? 'sst-badge--tracking' : 'sst-badge--danger';
     $licenseType = 'No expiry information';
 
@@ -50,7 +51,7 @@
     </style>
 
     <div class="sst-license">
-        @if ($warning)
+        @if (!empty($warning ?? null))
             <div class="sst-alert">{{ $warning }}</div>
         @endif
 

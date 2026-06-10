@@ -11,7 +11,7 @@
         @media (max-width: 768px) { .sst-filters { grid-template-columns: 1fr; } }
     </style>
 
-    @if ($licenseWarning)
+    @if (!empty($licenseWarning ?? null))
         <div class="sst-alert">{{ $licenseWarning }}</div>
     @endif
 

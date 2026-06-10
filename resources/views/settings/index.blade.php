@@ -71,13 +71,13 @@
     <form method="post" action="{{ route('botble-server-side-tracking.settings.update') }}" class="sst-settings">
         @csrf
 
-        @if ($duplicateRisk)
+        @if (!empty($duplicateRisk ?? null))
             <div class="sst-alert">
                 Existing Botble Facebook Pixel settings may be enabled. Disable duplicate Pixel/event management there or turn off plugin-managed browser events here.
             </div>
         @endif
 
-        @if ($licenseWarning)
+        @if (!empty($licenseWarning ?? null))
             <div class="sst-alert">{{ $licenseWarning }}</div>
         @endif
 

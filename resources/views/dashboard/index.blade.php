@@ -26,7 +26,7 @@
             </div>
         </div>
 
-        @if ($licenseWarning)
+        @if (!empty($licenseWarning ?? null))
             <div class="sst-alert">{{ $licenseWarning }}</div>
         @endif
 
