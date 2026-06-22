@@ -12,6 +12,9 @@ class TrackingSettings
 
     public const PRODUCT_SLUG = 'botble-server-side-tracking';
 
+    /**
+     * License policy defaults (used by LicenseService)
+     */
     public const LICENSE_POLICY_DEFAULTS = [
         'check_interval_hours' => 24,
         'grace_period_days' => 7,
@@ -19,6 +22,9 @@ class TrackingSettings
         'request_timeout_seconds' => 5,
     ];
 
+    /**
+     * Keys that are controlled only by license system
+     */
     public const LICENSE_KEYS = [
         'license_enabled',
         'license_server_url',
@@ -41,12 +47,17 @@ class TrackingSettings
         'request_timeout_seconds',
     ];
 
+    /**
+     * Global default settings
+     */
     public const DEFAULTS = [
         'enabled' => false,
         'debug_mode' => false,
         'environment' => 'production',
         'log_retention_days' => 30,
         'enable_event_logs' => true,
+
+        // Meta
         'meta_enabled' => false,
         'meta_pixel_id' => '',
         'meta_capi_token' => '',
@@ -58,27 +69,37 @@ class TrackingSettings
         'meta_server_add_to_cart' => true,
         'meta_server_initiate_checkout' => true,
         'meta_server_purchase' => true,
+
+        // GA4
         'ga4_enabled' => false,
         'ga4_measurement_id' => '',
         'ga4_api_secret' => '',
         'ga4_debug_mode' => false,
         'ga4_send_purchase' => true,
         'ga4_send_non_purchase_server_events' => false,
+
+        // Purchase logic
         'disable_browser_purchase' => true,
         'purchase_on_payment_completed' => true,
         'purchase_on_order_processing' => false,
         'purchase_on_order_completed' => false,
         'purchase_manual_only' => false,
+
+        // Browser behavior
         'browser_inject_pixel_base' => true,
         'browser_inject_events' => true,
         'browser_add_event_id' => true,
         'browser_send_server_copy' => true,
         'browser_plugin_manage_meta' => true,
+
+        // Security
         'secret_endpoint_token' => '',
         'allowed_domains' => '',
         'require_json_post' => true,
         'block_public_purchase' => true,
         'rate_limit_per_minute' => 60,
+
+        // License
         'license_enabled' => true,
         'license_server_url' => self::LICENSE_SERVER_URL,
         'license_key' => '',
@@ -100,6 +121,9 @@ class TrackingSettings
         'request_timeout_seconds' => 5,
     ];
 
+    /**
+     * Get all settings with defaults
+     */
     public function all(): array
     {
         $values = [];
@@ -111,6 +135,9 @@ class TrackingSettings
         return $values;
     }
 
+    /**
+     * Get single setting
+     */
     public function get(string $key, mixed $default = null): mixed
     {
         return setting(self::PREFIX . $key, self::DEFAULTS[$key] ?? $default);
@@ -126,6 +153,9 @@ class TrackingSettings
         return (int) $this->get($key, $default);
     }
 
+    /**
+     * Save settings (license keys excluded)
+     */
     public function save(array $input): void
     {
         $data = [];
@@ -140,7 +170,10 @@ class TrackingSettings
                 continue;
             }
 
-            if (in_array($key, ['meta_capi_token', 'ga4_api_secret', 'license_key'], true) && empty($input[$key])) {
+            if (
+                in_array($key, ['meta_capi_token', 'ga4_api_secret', 'license_key'], true)
+                && empty($input[$key])
+            ) {
                 $data[self::PREFIX . $key] = $this->get($key, $default);
                 continue;
             }
@@ -155,9 +188,14 @@ class TrackingSettings
         setting()->set($data)->save();
     }
 
+    /**
+     * Allowed domains list
+     */
     public function allowedDomains(): array
     {
-        return collect(preg_split('/[\r\n,]+/', (string) $this->get('allowed_domains', '')))
+        return collect(
+            preg_split('/[\r\n,]+/', (string) $this->get('allowed_domains', ''))
+        )
             ->map(fn ($domain) => trim(Str::lower($domain)))
             ->filter()
             ->values()
