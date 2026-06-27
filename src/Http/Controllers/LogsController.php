@@ -4,16 +4,13 @@ namespace BotbleServerSideTracking\Plugin\Http\Controllers;
 
 use Botble\Base\Http\Controllers\BaseController;
 use BotbleServerSideTracking\Plugin\Models\EventLog;
-use BotbleServerSideTracking\Plugin\Services\LicenseService;
 use BotbleServerSideTracking\Plugin\Services\PurchaseSender;
 use Illuminate\Http\Request;
 
 class LogsController extends BaseController
 {
-    public function index(Request $request, LicenseService $license)
+    public function index(Request $request)
     {
-        $license->checkRemoteIfDue();
-
         page_title()->setTitle('Server Side Tracking Logs');
 
         $logs = EventLog::query()
@@ -25,20 +22,14 @@ class LogsController extends BaseController
             ->paginate(20)
             ->withQueryString();
 
-        $licenseWarning = $license->warning();
-
-        return view('plugins/botble-server-side-tracking::logs.index', compact('logs', 'licenseWarning'));
+        return view('plugins/botble-server-side-tracking::logs.index', compact('logs'));
     }
 
-    public function show(EventLog $log, LicenseService $license)
+    public function show(EventLog $log)
     {
-        $license->checkRemoteIfDue();
-
         page_title()->setTitle('Tracking Log #' . $log->id);
 
-        $licenseWarning = $license->warning();
-
-        return view('plugins/botble-server-side-tracking::logs.show', compact('log', 'licenseWarning'));
+        return view('plugins/botble-server-side-tracking::logs.show', compact('log'));
     }
 
     public function ignore(EventLog $log)

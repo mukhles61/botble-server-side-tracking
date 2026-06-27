@@ -14,8 +14,7 @@ class BrowserEventService
         protected TrackingSettings $settings,
         protected PayloadBuilder $builder,
         protected MetaCapiClient $meta,
-        protected EventLogService $logs,
-        protected LicenseService $license
+        protected EventLogService $logs
     ) {
     }
 
@@ -29,13 +28,6 @@ class BrowserEventService
 
         if (! in_array($eventName, self::ALLOWED_EVENTS, true)) {
             return ['accepted' => false, 'message' => 'Event is not allowed'];
-        }
-
-        if (! $this->license->canTrack()) {
-            $reason = $this->license->skipReason();
-            $this->logs->skipped('meta', $eventName, $reason, (string) $request->input('event_id'));
-
-            return ['accepted' => false, 'message' => 'Tracking disabled by license.', 'reason' => $reason];
         }
 
         if (! $this->domainAllowed($request)) {

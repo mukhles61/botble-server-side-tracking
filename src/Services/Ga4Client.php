@@ -7,16 +7,12 @@ use Illuminate\Support\Facades\Http;
 
 class Ga4Client
 {
-    public function __construct(protected TrackingSettings $settings, protected LicenseService $license)
+    public function __construct(protected TrackingSettings $settings)
     {
     }
 
     public function send(array $payload): array
     {
-        if (! $this->license->canTrack()) {
-            return ['status' => null, 'body' => $this->license->skipReason(), 'success' => false, 'error' => $this->license->skipReason(), 'payload' => $payload];
-        }
-
         $measurementId = trim((string) $this->settings->get('ga4_measurement_id'));
         $secret = trim((string) $this->settings->get('ga4_api_secret'));
 

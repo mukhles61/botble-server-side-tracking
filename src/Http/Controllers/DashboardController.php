@@ -5,15 +5,12 @@ namespace BotbleServerSideTracking\Plugin\Http\Controllers;
 use Botble\Base\Http\Controllers\BaseController;
 use BotbleServerSideTracking\Plugin\Models\EventLog;
 use BotbleServerSideTracking\Plugin\Models\TrackingPayload;
-use BotbleServerSideTracking\Plugin\Services\LicenseService;
 use Carbon\Carbon;
 
 class DashboardController extends BaseController
 {
-    public function index(LicenseService $license)
+    public function index()
     {
-        $license->checkRemoteIfDue();
-
         page_title()->setTitle('Botble Server Side Tracking');
 
         $today = Carbon::today();
@@ -29,8 +26,6 @@ class DashboardController extends BaseController
 
         $logs = EventLog::query()->latest()->limit(10)->get();
 
-        $licenseWarning = $license->warning();
-
-        return view('plugins/botble-server-side-tracking::dashboard.index', compact('cards', 'logs', 'licenseWarning'));
+        return view('plugins/botble-server-side-tracking::dashboard.index', compact('cards', 'logs'));
     }
 }

@@ -20,9 +20,4 @@ return [
         'flag' => 'botble-server-side-tracking.settings',
         'parent_flag' => 'botble-server-side-tracking.dashboard',
     ],
-    [
-        'name' => 'License',
-        'flag' => 'botble-server-side-tracking.license',
-        'parent_flag' => 'botble-server-side-tracking.dashboard',
-    ],
 ];

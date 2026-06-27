@@ -36,19 +36,6 @@ class EventLogService
         ]);
     }
 
-    public function skipped(string $platform, string $eventName, string $reason, ?string $eventId = null, ?int $orderId = null, ?string $orderCode = null): EventLog
-    {
-        return EventLog::query()->create([
-            'event_name' => $eventName,
-            'event_id' => $eventId,
-            'platform' => $platform,
-            'order_id' => $orderId,
-            'order_code' => $orderCode,
-            'success' => false,
-            'error_message' => $reason,
-        ]);
-    }
-
     public function record(
         string $platform,
         string $eventName,

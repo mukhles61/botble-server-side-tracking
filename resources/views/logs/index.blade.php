@@ -11,10 +11,6 @@
         @media (max-width: 768px) { .sst-filters { grid-template-columns: 1fr; } }
     </style>
 
-    @if (!empty($licenseWarning ?? null))
-        <div class="sst-alert">{{ $licenseWarning }}</div>
-    @endif
-
     <form class="sst-filters" method="get">
         <input class="form-control" name="event_name" value="{{ request('event_name') }}" placeholder="Event name">
         <select class="form-select" name="platform">
