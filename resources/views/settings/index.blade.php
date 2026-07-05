@@ -1,158 +1,201 @@
 @extends('core/base::layouts.master')
 
 @php
+    // Field tuple: [key, label, type, options, help]. Keys must match TrackingSettings::DEFAULTS —
+    // booleans are saved by key presence, so checkboxes must not get hidden fallback inputs.
     $groups = [
         'General' => [
-            ['enabled', 'Enable plugin', 'checkbox'],
-            ['debug_mode', 'Debug mode', 'checkbox'],
-            ['environment', 'Environment', 'select', ['production' => 'Production', 'testing' => 'Testing']],
-            ['log_retention_days', 'Log retention days', 'number'],
-            ['enable_event_logs', 'Enable event logs', 'checkbox'],
+            'icon' => 'ti ti-adjustments-horizontal',
+            'description' => 'Master switches, environment and log housekeeping.',
+            'fields' => [
+                ['enabled', 'Enable plugin', 'checkbox', null, 'Master switch. When off, no server events are sent and no browser scripts are injected.'],
+                ['debug_mode', 'Debug mode', 'checkbox', null, 'Writes verbose request/response details to the Laravel log. Turn off in production.'],
+                ['environment', 'Environment', 'select', ['production' => 'Production', 'testing' => 'Testing'], 'Use Testing while validating your setup; switch to Production for live traffic.'],
+                ['log_retention_days', 'Log retention days', 'number', null, 'How long event logs are kept before they are eligible for cleanup.'],
+                ['enable_event_logs', 'Enable event logs', 'checkbox', null, 'Store every sent event in the database so it shows up in Logs and on the Dashboard.'],
+            ],
         ],
-        'Meta/Facebook' => [
-            ['meta_enabled', 'Enable Meta tracking', 'checkbox'],
-            ['meta_pixel_id', 'Meta Pixel ID', 'text'],
-            ['meta_capi_token', 'Meta CAPI access token', 'password'],
-            ['meta_graph_version', 'Graph API version', 'text'],
-            ['meta_test_event_code', 'Meta test event code', 'text'],
-            ['meta_test_mode', 'Enable Meta test mode', 'checkbox'],
-            ['meta_server_page_view', 'Enable server PageView', 'checkbox'],
-            ['meta_server_view_content', 'Enable server ViewContent', 'checkbox'],
-            ['meta_server_add_to_cart', 'Enable server AddToCart', 'checkbox'],
-            ['meta_server_initiate_checkout', 'Enable server InitiateCheckout', 'checkbox'],
-            ['meta_server_purchase', 'Enable server Purchase', 'checkbox'],
+        'Meta / Facebook' => [
+            'icon' => 'ti ti-brand-facebook',
+            'description' => 'Conversions API credentials and per-event server sending.',
+            'fields' => [
+                ['meta_enabled', 'Enable Meta tracking', 'checkbox', null, 'Send events to the Meta Conversions API.'],
+                ['meta_pixel_id', 'Meta Pixel ID', 'text', null, null],
+                ['meta_capi_token', 'Meta CAPI access token', 'password', null, 'Leave blank to keep the currently saved token.'],
+                ['meta_graph_version', 'Graph API version', 'text', null, 'For example v21.0. Only change if Meta deprecates the current version.'],
+                ['meta_test_event_code', 'Meta test event code', 'text', null, 'From Events Manager → Test events. Used only while test mode is on.'],
+                ['meta_test_mode', 'Enable Meta test mode', 'checkbox', null, 'Tags events with the test event code so they appear in Test Events instead of live reporting.'],
+                ['meta_server_page_view', 'Enable server PageView', 'checkbox', null, null],
+                ['meta_server_view_content', 'Enable server ViewContent', 'checkbox', null, null],
+                ['meta_server_add_to_cart', 'Enable server AddToCart', 'checkbox', null, null],
+                ['meta_server_initiate_checkout', 'Enable server InitiateCheckout', 'checkbox', null, null],
+                ['meta_server_purchase', 'Enable server Purchase', 'checkbox', null, null],
+            ],
         ],
         'GA4' => [
-            ['ga4_enabled', 'Enable GA4', 'checkbox'],
-            ['ga4_measurement_id', 'GA4 Measurement ID', 'text'],
-            ['ga4_api_secret', 'GA4 API Secret', 'password'],
-            ['ga4_debug_mode', 'Enable GA4 debug_mode', 'checkbox'],
-            ['ga4_send_purchase', 'Send Purchase to GA4', 'checkbox'],
-            ['ga4_send_non_purchase_server_events', 'Send non-purchase server GA4 events', 'checkbox'],
+            'icon' => 'ti ti-chart-line',
+            'description' => 'Google Analytics 4 Measurement Protocol.',
+            'fields' => [
+                ['ga4_enabled', 'Enable GA4', 'checkbox', null, 'Send events to GA4 via the Measurement Protocol.'],
+                ['ga4_measurement_id', 'GA4 Measurement ID', 'text', null, 'Looks like G-XXXXXXXXXX.'],
+                ['ga4_api_secret', 'GA4 API Secret', 'password', null, 'Leave blank to keep the currently saved secret.'],
+                ['ga4_debug_mode', 'Enable GA4 debug_mode', 'checkbox', null, 'Flags events with debug_mode so they show up in GA4 DebugView.'],
+                ['ga4_send_purchase', 'Send Purchase to GA4', 'checkbox', null, null],
+                ['ga4_send_non_purchase_server_events', 'Send non-purchase server GA4 events', 'checkbox', null, 'Also send PageView, ViewContent, AddToCart and InitiateCheckout to GA4 from the server.'],
+            ],
         ],
         'Purchase Protection' => [
-            ['disable_browser_purchase', 'Disable browser Purchase', 'checkbox'],
-            ['purchase_on_payment_completed', 'Trigger Purchase on payment completed', 'checkbox'],
-            ['purchase_on_order_processing', 'Trigger Purchase on order status processing', 'checkbox'],
-            ['purchase_on_order_completed', 'Trigger Purchase on order status completed', 'checkbox'],
-            ['purchase_manual_only', 'Manual trigger only', 'checkbox'],
+            'icon' => 'ti ti-shield-check',
+            'description' => 'Controls when the server-side Purchase event fires.',
+            'fields' => [
+                ['disable_browser_purchase', 'Disable browser Purchase', 'checkbox', null, 'Recommended. Purchase fires from the server only, so browser-side duplicates are impossible.'],
+                ['purchase_on_payment_completed', 'Trigger Purchase on payment completed', 'checkbox', null, 'Fires when a payment record is marked completed.'],
+                ['purchase_on_order_processing', 'Trigger Purchase on order status processing', 'checkbox', null, 'Useful for COD stores that confirm orders manually.'],
+                ['purchase_on_order_completed', 'Trigger Purchase on order status completed', 'checkbox', null, null],
+                ['purchase_manual_only', 'Manual trigger only', 'checkbox', null, 'Never fire Purchase automatically — only via the testing tools or a log retry.'],
+            ],
         ],
         'Browser Events' => [
-            ['browser_inject_pixel_base', 'Inject Meta Pixel base script', 'checkbox'],
-            ['browser_inject_events', 'Inject browser event scripts', 'checkbox'],
-            ['browser_add_event_id', 'Add eventID to browser events', 'checkbox'],
-            ['browser_send_server_copy', 'Send server copy for retargeting events', 'checkbox'],
-            ['browser_plugin_manage_meta', 'Let plugin manage Meta Pixel events', 'checkbox'],
+            'icon' => 'ti ti-browser',
+            'description' => 'What the plugin injects into the storefront.',
+            'fields' => [
+                ['browser_inject_pixel_base', 'Inject Meta Pixel base script', 'checkbox', null, 'Prints the fbq base snippet. Turn off if the theme or another plugin already loads the Pixel.'],
+                ['browser_inject_events', 'Inject browser event scripts', 'checkbox', null, 'Fires browser-side PageView, ViewContent, AddToCart and InitiateCheckout.'],
+                ['browser_add_event_id', 'Add eventID to browser events', 'checkbox', null, 'Attaches the shared eventID so Meta can deduplicate browser and server copies of the same event.'],
+                ['browser_send_server_copy', 'Send server copy for retargeting events', 'checkbox', null, 'Mirrors browser events through the Conversions API for better match quality.'],
+                ['browser_plugin_manage_meta', 'Let plugin manage Meta Pixel events', 'checkbox', null, 'Turn off if another integration already fires Meta Pixel events, to avoid double counting.'],
+            ],
         ],
         'Security' => [
-            ['secret_endpoint_token', 'Secret endpoint token', 'text'],
-            ['allowed_domains', 'Allowed domains', 'textarea'],
-            ['require_json_post', 'Require JSON POST', 'checkbox'],
-            ['block_public_purchase', 'Block public Purchase requests', 'checkbox'],
-            ['rate_limit_per_minute', 'Rate limit browser event endpoint', 'number'],
+            'icon' => 'ti ti-lock',
+            'description' => 'Protection for the public browser event endpoint.',
+            'fields' => [
+                ['secret_endpoint_token', 'Secret endpoint token', 'text', null, 'Required by the browser event endpoint. Auto-generated when left empty.'],
+                ['allowed_domains', 'Allowed domains', 'textarea', null, 'One domain per line (or comma separated). Requests from other origins are rejected.'],
+                ['require_json_post', 'Require JSON POST', 'checkbox', null, 'Rejects non-JSON requests to the event endpoint.'],
+                ['block_public_purchase', 'Block public Purchase requests', 'checkbox', null, 'Recommended. Purchase can then only originate from the server.'],
+                ['rate_limit_per_minute', 'Rate limit browser event endpoint', 'number', null, 'Maximum event requests per minute per visitor.'],
+            ],
         ],
     ];
 @endphp
 
 @section('content')
     <style>
-        .sst-settings { display: grid; gap: 16px; }
-        .sst-section { background: #fff; border: 1px solid #dbe3ef; border-radius: 8px; overflow: hidden; }
-        .sst-section h2 { margin: 0; padding: 14px 16px; font-size: 17px; font-weight: 800; border-bottom: 1px solid #edf2f7; }
-        .sst-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 16px; }
-        .sst-field label { display: block; font-weight: 700; margin-bottom: 6px; }
-        .sst-check { display: flex; gap: 9px; align-items: center; min-height: 38px; }
-        .sst-actions { display: flex; flex-wrap: wrap; gap: 8px; position: sticky; bottom: 0; background: #f6f8fb; padding: 12px 0; }
-        .sst-alert { padding: 12px 14px; border-radius: 8px; background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; }
-        .sst-tests { display: flex; flex-wrap: wrap; gap: 8px; }
-        @media (max-width: 768px) { .sst-body { grid-template-columns: 1fr; } .sst-actions, .sst-tests { display: grid; } }
+        .sst-actions { position: sticky; bottom: 0; z-index: 5; padding: .75rem 0; background: var(--tblr-body-bg, #f6f8fb); border-top: 1px solid var(--tblr-border-color, #dbe3ef); }
     </style>
 
-    <form method="post" action="{{ route('botble-server-side-tracking.settings.update') }}" class="sst-settings">
+    <form method="post" action="{{ route('botble-server-side-tracking.settings.update') }}">
         @csrf
 
         @if (!empty($duplicateRisk ?? null))
-            <div class="sst-alert">
-                Existing Botble Facebook Pixel settings may be enabled. Disable duplicate Pixel/event management there or turn off plugin-managed browser events here.
+            <div class="alert alert-warning d-flex align-items-start gap-2" role="alert">
+                <i class="ti ti-alert-triangle mt-1"></i>
+                <div>
+                    <strong>Possible duplicate tracking.</strong>
+                    Botble's built-in Facebook Pixel settings appear to be configured. Disable the Pixel there,
+                    or turn off "Let plugin manage Meta Pixel events" below, to avoid double-counted events.
+                </div>
             </div>
         @endif
 
-        @foreach ($groups as $title => $fields)
-            <section class="sst-section">
-                <h2>{{ $title }}</h2>
-                <div class="sst-body">
-                    @foreach ($fields as $field)
-                        @php
-                            [$key, $label, $type] = $field;
-                            $options = $field[3] ?? [];
-                            $value = old($key, $settings[$key] ?? null);
-                        @endphp
-                        <div class="sst-field">
-                            @if ($type === 'checkbox')
-                                <label class="sst-check">
-                                    <input type="checkbox" name="{{ $key }}" value="1" @checked((bool) $value)>
-                                    <span>{{ $label }}</span>
-                                </label>
-                            @else
-                                <label for="{{ $key }}">{{ $label }}</label>
-                                @if ($type === 'select')
-                                    <select class="form-select" id="{{ $key }}" name="{{ $key }}">
-                                        @foreach ($options as $optionValue => $optionLabel)
-                                            <option value="{{ $optionValue }}" @selected($value === $optionValue)>{{ $optionLabel }}</option>
-                                        @endforeach
-                                    </select>
-                                @elseif ($type === 'textarea')
-                                    <textarea class="form-control" id="{{ $key }}" name="{{ $key }}" rows="4" placeholder="example.com">{{ $value }}</textarea>
-                                @else
-                                    <input class="form-control" id="{{ $key }}" type="{{ $type }}" name="{{ $key }}" value="{{ $value }}">
-                                @endif
-                            @endif
-                        </div>
-                    @endforeach
-                    @if ($title === 'Purchase Protection')
-                        <div class="sst-field">
-                            <label class="sst-check">
-                                <input type="checkbox" checked disabled>
-                                <span>Prevent duplicate Purchase, always on</span>
-                            </label>
-                        </div>
-                    @endif
+        @foreach ($groups as $title => $group)
+            <div class="card mb-3">
+                <div class="card-header">
+                    <div>
+                        <h3 class="card-title mb-1"><i class="{{ $group['icon'] }} me-2 text-secondary"></i>{{ $title }}</h3>
+                        <div class="card-subtitle mb-0">{{ $group['description'] }}</div>
+                    </div>
                 </div>
-            </section>
+                <div class="card-body">
+                    <div class="row g-3">
+                        @foreach ($group['fields'] as [$key, $label, $type, $options, $help])
+                            @php $value = old($key, $settings[$key] ?? null); @endphp
+                            <div class="col-md-6">
+                                @if ($type === 'checkbox')
+                                    <label class="form-check form-switch mb-0">
+                                        <input class="form-check-input" type="checkbox" name="{{ $key }}" value="1" @checked((bool) $value)>
+                                        <span class="form-check-label fw-medium">{{ $label }}</span>
+                                    </label>
+                                @else
+                                    <label class="form-label mb-1" for="{{ $key }}">{{ $label }}</label>
+                                    @if ($type === 'select')
+                                        <select class="form-select" id="{{ $key }}" name="{{ $key }}">
+                                            @foreach ($options as $optionValue => $optionLabel)
+                                                <option value="{{ $optionValue }}" @selected($value === $optionValue)>{{ $optionLabel }}</option>
+                                            @endforeach
+                                        </select>
+                                    @elseif ($type === 'textarea')
+                                        <textarea class="form-control" id="{{ $key }}" name="{{ $key }}" rows="4" placeholder="example.com">{{ $value }}</textarea>
+                                    @else
+                                        <input class="form-control" id="{{ $key }}" type="{{ $type }}" name="{{ $key }}" value="{{ $value }}">
+                                    @endif
+                                @endif
+                                @if ($help)
+                                    <div class="form-text mt-1">{{ $help }}</div>
+                                @endif
+                            </div>
+                        @endforeach
+
+                        @if ($title === 'Purchase Protection')
+                            <div class="col-md-6">
+                                <label class="form-check form-switch mb-0">
+                                    <input class="form-check-input" type="checkbox" checked disabled>
+                                    <span class="form-check-label fw-medium">Prevent duplicate Purchase <span class="badge bg-success-lt ms-1">Always on</span></span>
+                                </label>
+                                <div class="form-text mt-1">Built-in protection: each order can produce only one Purchase per platform. This cannot be disabled.</div>
+                            </div>
+                        @endif
+                    </div>
+                </div>
+            </div>
         @endforeach
 
-        <div class="sst-actions">
-            <button class="btn btn-primary" type="submit"><i class="ti ti-device-floppy"></i> Save Settings</button>
-            <a class="btn btn-light" href="{{ route('botble-server-side-tracking.dashboard') }}">Dashboard</a>
-            <a class="btn btn-light" href="{{ route('botble-server-side-tracking.logs') }}">Logs</a>
+        <div class="sst-actions d-flex flex-wrap gap-2">
+            <button class="btn btn-primary" type="submit"><i class="ti ti-device-floppy me-1"></i> Save Settings</button>
+            <a class="btn btn-light" href="{{ route('botble-server-side-tracking.dashboard') }}"><i class="ti ti-dashboard me-1"></i> Dashboard</a>
+            <a class="btn btn-light" href="{{ route('botble-server-side-tracking.logs') }}"><i class="ti ti-list-details me-1"></i> Logs</a>
         </div>
     </form>
 
-    <section class="sst-section mt-4">
-        <h2>Testing Tools</h2>
-        <div class="sst-body">
+    <div class="card mt-4 border-primary">
+        <div class="card-header bg-primary-lt">
             <div>
-                <form method="post" action="{{ route('botble-server-side-tracking.settings.test') }}">
-                    @csrf
-                    <div class="sst-tests">
-                        @foreach (['PageView', 'ViewContent', 'AddToCart', 'InitiateCheckout'] as $event)
-                            <button class="btn btn-light" name="event_name" value="{{ $event }}" type="submit">Send test {{ $event }}</button>
-                        @endforeach
-                    </div>
-                </form>
-            </div>
-            <div>
-                <form method="post" action="{{ route('botble-server-side-tracking.settings.test') }}">
-                    @csrf
-                    <input type="hidden" name="event_name" value="Purchase">
-                    <label for="test_order_code">Selected order code or ID</label>
-                    <div class="input-group">
-                        <input class="form-control" id="test_order_code" name="order_code" placeholder="Order code">
-                        <button class="btn btn-primary" type="submit">Send test Purchase</button>
-                    </div>
-                    <small>Meta event_id and GA4 transaction_id use the order code. GA4 success is HTTP 204.</small>
-                </form>
+                <h3 class="card-title mb-1"><i class="ti ti-test-pipe me-2"></i>Testing Tools</h3>
+                <div class="card-subtitle mb-0">Send real test events to verify your Meta and GA4 configuration end to end.</div>
             </div>
         </div>
-    </section>
+        <div class="card-body">
+            <div class="row g-4">
+                <div class="col-md-6">
+                    <div class="fw-medium mb-1">Server event tests</div>
+                    <div class="form-text mt-0 mb-2">Sends a minimal test payload for the selected event through the Conversions API.</div>
+                    <form method="post" action="{{ route('botble-server-side-tracking.settings.test') }}">
+                        @csrf
+                        <div class="d-flex flex-wrap gap-2">
+                            @foreach (['PageView', 'ViewContent', 'AddToCart', 'InitiateCheckout'] as $event)
+                                <button class="btn btn-outline-primary" name="event_name" value="{{ $event }}" type="submit">
+                                    <i class="ti ti-send me-1"></i> {{ $event }}
+                                </button>
+                            @endforeach
+                        </div>
+                    </form>
+                </div>
+                <div class="col-md-6">
+                    <div class="fw-medium mb-1">Purchase test</div>
+                    <div class="form-text mt-0 mb-2">Replays a real order as a Purchase event on Meta and GA4.</div>
+                    <form method="post" action="{{ route('botble-server-side-tracking.settings.test') }}">
+                        @csrf
+                        <input type="hidden" name="event_name" value="Purchase">
+                        <label class="form-label mb-1" for="test_order_code">Order code or ID</label>
+                        <div class="input-group">
+                            <input class="form-control" id="test_order_code" name="order_code" placeholder="Order code">
+                            <button class="btn btn-primary" type="submit"><i class="ti ti-send me-1"></i> Send test Purchase</button>
+                        </div>
+                        <div class="form-text mt-1">Meta event_id and GA4 transaction_id use the order code. GA4 reports success as HTTP 204.</div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
 @endsection
