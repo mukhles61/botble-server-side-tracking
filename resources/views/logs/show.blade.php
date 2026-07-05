@@ -38,10 +38,10 @@
             </div>
 
             <div class="subheader mb-1">Request payload</div>
-            <pre class="p-3 rounded border bg-light font-monospace small mb-3" style="white-space: pre-wrap; overflow-x: auto;">{{ json_encode($log->request_payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) }}</pre>
+            <pre class="p-3 rounded font-monospace small mb-3" style="white-space: pre-wrap; overflow-x: auto;">{{ json_encode($log->request_payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) }}</pre>
 
             <div class="subheader mb-1">Response @if ($log->response_status)<span class="badge bg-secondary-lt ms-1">HTTP {{ $log->response_status }}</span>@endif</div>
-            <pre class="p-3 rounded border bg-light font-monospace small {{ $log->error_message ? 'mb-3' : 'mb-0' }}" style="white-space: pre-wrap; overflow-x: auto;">{{ $log->response_body ?: '-' }}</pre>
+            <pre class="p-3 rounded font-monospace small {{ $log->error_message ? 'mb-3' : 'mb-0' }}" style="white-space: pre-wrap; overflow-x: auto;">{{ $log->response_body ?: '-' }}</pre>
 
             @if ($log->error_message)
                 <div class="subheader mb-1 text-danger">Error</div>
