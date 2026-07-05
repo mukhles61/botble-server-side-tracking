@@ -90,7 +90,7 @@
 
         @if (!empty($duplicateRisk ?? null))
             <div class="alert alert-warning d-flex align-items-start gap-2" role="alert">
-                <i class="ti ti-alert-triangle mt-1"></i>
+                <x-core::icon name="ti ti-alert-triangle" class="mt-1" />
                 <div>
                     <strong>Possible duplicate tracking.</strong>
                     Botble's built-in Facebook Pixel settings appear to be configured. Disable the Pixel there,
@@ -152,16 +152,16 @@
         @endforeach
 
         <div class="sst-actions d-flex flex-wrap gap-2">
-            <button class="btn btn-primary" type="submit"><i class="ti ti-device-floppy me-1"></i> Save Settings</button>
-            <a class="btn btn-light" href="{{ route('botble-server-side-tracking.dashboard') }}"><i class="ti ti-dashboard me-1"></i> Dashboard</a>
-            <a class="btn btn-light" href="{{ route('botble-server-side-tracking.logs') }}"><i class="ti ti-list-details me-1"></i> Logs</a>
+            <button class="btn btn-primary" type="submit"><x-core::icon name="ti ti-device-floppy" /> Save Settings</button>
+            <a class="btn btn-light" href="{{ route('botble-server-side-tracking.dashboard') }}"><x-core::icon name="ti ti-dashboard" /> Dashboard</a>
+            <a class="btn btn-light" href="{{ route('botble-server-side-tracking.logs') }}"><x-core::icon name="ti ti-list-details" /> Logs</a>
         </div>
     </form>
 
     <div class="card mt-4 border-primary">
         <div class="card-header bg-primary-lt">
             <div>
-                <h3 class="card-title mb-1"><i class="ti ti-test-pipe me-2"></i>Testing Tools</h3>
+                <h3 class="card-title mb-1"><x-core::icon name="ti ti-test-pipe" />Testing Tools</h3>
                 <div class="card-subtitle mb-0">Send real test events to verify your Meta and GA4 configuration end to end.</div>
             </div>
         </div>
@@ -175,7 +175,7 @@
                         <div class="d-flex flex-wrap gap-2">
                             @foreach (['PageView', 'ViewContent', 'AddToCart', 'InitiateCheckout'] as $event)
                                 <button class="btn btn-outline-primary" name="event_name" value="{{ $event }}" type="submit">
-                                    <i class="ti ti-send me-1"></i> {{ $event }}
+                                    <x-core::icon name="ti ti-send" /> {{ $event }}
                                 </button>
                             @endforeach
                         </div>
@@ -190,7 +190,7 @@
                         <label class="form-label mb-1" for="test_order_code">Order code or ID</label>
                         <div class="input-group">
                             <input class="form-control" id="test_order_code" name="order_code" placeholder="Order code">
-                            <button class="btn btn-primary" type="submit"><i class="ti ti-send me-1"></i> Send test Purchase</button>
+                            <button class="btn btn-primary" type="submit"><x-core::icon name="ti ti-send" /> Send test Purchase</button>
                         </div>
                         <div class="form-text mt-1">Meta event_id and GA4 transaction_id use the order code. GA4 reports success as HTTP 204.</div>
                     </form>

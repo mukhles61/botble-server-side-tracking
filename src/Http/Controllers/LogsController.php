@@ -4,6 +4,7 @@ namespace BotbleServerSideTracking\Plugin\Http\Controllers;
 
 use Botble\Base\Http\Controllers\BaseController;
 use BotbleServerSideTracking\Plugin\Models\EventLog;
+use BotbleServerSideTracking\Plugin\Services\BrowserEventService;
 use BotbleServerSideTracking\Plugin\Services\PurchaseSender;
 use Illuminate\Http\Request;
 
@@ -13,16 +14,26 @@ class LogsController extends BaseController
     {
         page_title()->setTitle('Server Side Tracking Logs');
 
+        $request->validate([
+            'date_from' => 'nullable|date',
+            'date_to' => 'nullable|date',
+        ]);
+
         $logs = EventLog::query()
             ->when($request->input('event_name'), fn ($query, $value) => $query->where('event_name', $value))
             ->when($request->input('platform'), fn ($query, $value) => $query->where('platform', $value))
             ->when($request->input('success') !== null && $request->input('success') !== '', fn ($query) => $query->where('success', (bool) $request->boolean('success')))
+            ->when($request->input('duplicate') !== null && $request->input('duplicate') !== '', fn ($query) => $query->where('duplicate_skipped', (bool) $request->boolean('duplicate')))
             ->when($request->input('order_code'), fn ($query, $value) => $query->where('order_code', 'LIKE', '%' . $value . '%'))
+            ->when($request->input('date_from'), fn ($query, $value) => $query->whereDate('created_at', '>=', $value))
+            ->when($request->input('date_to'), fn ($query, $value) => $query->whereDate('created_at', '<=', $value))
             ->latest()
             ->paginate(20)
             ->withQueryString();
 
-        return view('plugins/botble-server-side-tracking::logs.index', compact('logs'));
+        $eventNames = [...BrowserEventService::ALLOWED_EVENTS, 'Purchase'];
+
+        return view('plugins/botble-server-side-tracking::logs.index', compact('logs', 'eventNames'));
     }
 
     public function show(EventLog $log)

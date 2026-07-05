@@ -18,7 +18,7 @@
                 </div>
             </div>
             <div class="card-actions">
-                <a class="btn btn-sm btn-light" href="{{ route('botble-server-side-tracking.logs') }}"><i class="ti ti-arrow-left me-1"></i> Back to logs</a>
+                <a class="btn btn-sm btn-light" href="{{ route('botble-server-side-tracking.logs') }}"><x-core::icon name="ti ti-arrow-left" /> Back to logs</a>
             </div>
         </div>
         <div class="card-body">
