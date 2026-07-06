@@ -22,12 +22,14 @@ class SaveOrderTrackingPayload
 
         $snapshot = $this->builder->orderSnapshot($event->order, $this->request);
 
+        $sourceUrl = mb_substr((string) $snapshot['source_url'], 0, 2048);
+
         TrackingPayload::query()->updateOrCreate(
             ['order_id' => $event->order->id],
             [
                 'order_code' => $event->order->code,
                 'payload' => $snapshot,
-                'source_url' => $snapshot['source_url'],
+                'source_url' => $sourceUrl,
                 'fbp' => $snapshot['fbp'],
                 'fbc' => $snapshot['fbc'],
                 'ga' => $snapshot['ga'],
