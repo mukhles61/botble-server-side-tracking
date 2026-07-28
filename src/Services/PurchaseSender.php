@@ -3,12 +3,15 @@
 namespace BotbleServerSideTracking\Plugin\Services;
 
 use Botble\Ecommerce\Models\Order;
+use BotbleServerSideTracking\Plugin\LicenseManager\Support\LicenseSettingsKeys;
 use BotbleServerSideTracking\Plugin\Models\TrackingPayload;
 use BotbleServerSideTracking\Plugin\Support\TrackingSettings;
 use Illuminate\Support\Carbon;
 
 class PurchaseSender
 {
+    protected const LICENSE_SLUG = 'botble-server-side-tracking';
+
     public function __construct(
         protected TrackingSettings $settings,
         protected PayloadBuilder $builder,
@@ -18,8 +21,28 @@ class PurchaseSender
     ) {
     }
 
+    /**
+     * The single choke point every purchase-triggering path funnels
+     * through -- OrderObserver, PaymentObserver, and the admin
+     * test/retry actions all call this rather than MetaCapiClient/
+     * Ga4Client directly. Gating here (rather than route middleware,
+     * which can't apply to a model-observer-triggered call with no HTTP
+     * request/response cycle) is what makes the license check cover the
+     * real dispatch, not just the public browser-event route.
+     *
+     * A license lapse doesn't just silently drop the event: it's logged
+     * as a failed 'Purchase' entry (same shape sendMeta/sendGa4 already
+     * use) so it shows up in Logs and can be replayed via the existing
+     * retry action once the license is active again.
+     */
     public function send(Order $order, string $trigger = 'manual'): array
     {
+        if (! (bool) setting(LicenseSettingsKeys::isActive(self::LICENSE_SLUG), false)) {
+            $this->logLicenseSkip($order);
+
+            return ['sent' => false, 'reason' => 'License inactive'];
+        }
+
         if (! $this->settings->bool('enabled')) {
             return ['sent' => false, 'reason' => 'Plugin disabled'];
         }
@@ -56,6 +79,19 @@ class PurchaseSender
         }
 
         return ['sent' => $successful, 'results' => $results];
+    }
+
+    protected function logLicenseSkip(Order $order): void
+    {
+        $orderCode = (string) $order->code;
+
+        if ($this->settings->bool('meta_enabled') && $this->settings->bool('meta_server_purchase')) {
+            $this->logs->record('meta', 'Purchase', $orderCode, $order->id, $orderCode, [], null, null, false, 'License inactive -- purchase event not sent.');
+        }
+
+        if ($this->settings->bool('ga4_enabled') && $this->settings->bool('ga4_send_purchase')) {
+            $this->logs->record('ga4', 'purchase', $orderCode, $order->id, $orderCode, [], null, null, false, 'License inactive -- purchase event not sent.');
+        }
     }
 
     protected function skipSentPayload(Order $order, string $orderCode): array

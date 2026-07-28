@@ -9,10 +9,12 @@ use Botble\Base\Traits\LoadAndPublishDataTrait;
 use Botble\Ecommerce\Events\OrderPlacedEvent;
 use Botble\Ecommerce\Models\Order;
 use Botble\Payment\Models\Payment;
+use BotbleServerSideTracking\Plugin\Console\Commands\LicenseManagerVerifyCommand;
 use BotbleServerSideTracking\Plugin\Listeners\SaveOrderTrackingPayload;
 use BotbleServerSideTracking\Plugin\Observers\OrderObserver;
 use BotbleServerSideTracking\Plugin\Observers\PaymentObserver;
 use BotbleServerSideTracking\Plugin\Services\FrontendScriptRenderer;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Event;
 
 class BotbleServerSideTrackingServiceProvider extends ServiceProvider
@@ -29,11 +31,21 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
 
         $this
             ->setNamespace('plugins/botble-server-side-tracking')
-            ->loadAndPublishConfigurations(['permissions'])
+            ->loadAndPublishConfigurations(['permissions', 'license-manager'])
             ->loadAndPublishViews()
             ->loadAndPublishTranslations()
             ->loadRoutes()
             ->loadMigrations();
+
+        $this->commands([
+            LicenseManagerVerifyCommand::class,
+        ]);
+
+        // Cached is_active is what feature gates should read -- this is the
+        // only place verify() is called outside of an explicit admin action.
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+            $schedule->command('botble-server-side-tracking:license-verify')->hourly()->withoutOverlapping();
+        });
 
         DashboardMenu::default()->beforeRetrieving(function (): void {
             DashboardMenu::registerItem([
@@ -47,10 +59,11 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
             ]);
 
             foreach ([
-                ['dashboard', 'Dashboard', 'ti ti-dashboard', 1],
-                ['logs', 'Logs', 'ti ti-list-details', 2],
-                ['settings', 'Settings', 'ti ti-settings', 3],
-            ] as [$route, $name, $icon, $priority]) {
+                ['dashboard', 'Dashboard', 'ti ti-dashboard', 1, 'dashboard'],
+                ['logs', 'Logs', 'ti ti-list-details', 2, 'logs'],
+                ['settings', 'Settings', 'ti ti-settings', 3, 'settings'],
+                ['license', 'License & Updates', 'ti ti-license', 4, 'settings'],
+            ] as [$route, $name, $icon, $priority, $permission]) {
                 DashboardMenu::registerItem([
                     'id' => 'cms-plugins-botble-server-side-tracking-' . $route,
                     'priority' => $priority,
@@ -58,7 +71,7 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
                     'name' => $name,
                     'icon' => $icon,
                     'url' => route('botble-server-side-tracking.' . $route),
-                    'permissions' => ['botble-server-side-tracking.' . ($route === 'dashboard' ? 'dashboard' : $route)],
+                    'permissions' => ['botble-server-side-tracking.' . $permission],
                 ]);
             }
         });

@@ -2,11 +2,16 @@
 
 use Botble\Base\Facades\AdminHelper;
 use App\Http\Middleware\VerifyCsrfToken;
+use BotbleServerSideTracking\Plugin\LicenseManager\Http\Middleware\RequireActiveLicense;
 use Illuminate\Support\Facades\Route;
 
 Route::group(['namespace' => 'BotbleServerSideTracking\Plugin\Http\Controllers'], function (): void {
     Route::post('botble-server-side-tracking/event', 'BrowserEventController@store')
-        ->middleware(['web', 'throttle:' . (int) setting('botble_sst_rate_limit_per_minute', 60) . ',1'])
+        ->middleware([
+            'web',
+            'throttle:' . (int) setting('botble_sst_rate_limit_per_minute', 60) . ',1',
+            RequireActiveLicense::class . ':botble-server-side-tracking',
+        ])
         ->withoutMiddleware([VerifyCsrfToken::class])
         ->name('botble-server-side-tracking.event');
 
@@ -64,6 +69,38 @@ Route::group(['namespace' => 'BotbleServerSideTracking\Plugin\Http\Controllers']
                 'as' => 'settings.test',
                 'permission' => 'botble-server-side-tracking.settings',
             ]);
+
+            Route::prefix('license')->group(function (): void {
+                Route::get('/', [
+                    'as' => 'license',
+                    'uses' => 'LicenseManagerController@index',
+                    'permission' => 'botble-server-side-tracking.settings',
+                ]);
+
+                Route::post('activate', [
+                    'as' => 'license.activate',
+                    'uses' => 'LicenseManagerController@activate',
+                    'permission' => 'botble-server-side-tracking.settings',
+                ]);
+
+                Route::post('deactivate', [
+                    'as' => 'license.deactivate',
+                    'uses' => 'LicenseManagerController@deactivate',
+                    'permission' => 'botble-server-side-tracking.settings',
+                ]);
+
+                Route::post('reverify', [
+                    'as' => 'license.reverify',
+                    'uses' => 'LicenseManagerController@reverify',
+                    'permission' => 'botble-server-side-tracking.settings',
+                ]);
+
+                Route::get('download/{version}', [
+                    'as' => 'license.download',
+                    'uses' => 'LicenseManagerController@downloadUpdate',
+                    'permission' => 'botble-server-side-tracking.settings',
+                ]);
+            });
         });
     });
 });
