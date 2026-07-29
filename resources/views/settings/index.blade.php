@@ -53,6 +53,7 @@
                 ['purchase_on_order_processing', 'Trigger Purchase on order status processing', 'checkbox', null, 'Useful for COD stores that confirm orders manually.'],
                 ['purchase_on_order_completed', 'Trigger Purchase on order status completed', 'checkbox', null, null],
                 ['purchase_manual_only', 'Manual trigger only', 'checkbox', null, 'Never fire Purchase automatically — only via the testing tools or a log retry.'],
+                ['purchase_track_free_orders', 'Track free orders as Purchase events', 'checkbox', null, 'Off by default. Orders with a final amount of 0 (e.g. 100%-off coupons) either never create a Payment record, or create one that never gets confirmed since there\'s no payment to collect — either way the triggers above can\'t see them. Turn this on to send a Purchase event (value 0) for those orders anyway.'],
             ],
         ],
         'Browser Events' => [
