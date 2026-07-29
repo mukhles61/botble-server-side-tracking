@@ -45,6 +45,7 @@ class TrackingSettings
         'purchase_on_order_processing' => false,
         'purchase_on_order_completed' => false,
         'purchase_manual_only' => false,
+        'purchase_track_free_orders' => false,
 
         // Browser behavior
         'browser_inject_pixel_base' => true,
