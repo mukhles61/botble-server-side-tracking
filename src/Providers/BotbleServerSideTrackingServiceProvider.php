@@ -16,6 +16,7 @@ use BotbleServerSideTracking\Plugin\Listeners\SendPurchaseOnInstantPayment;
 use BotbleServerSideTracking\Plugin\Observers\OrderObserver;
 use BotbleServerSideTracking\Plugin\Observers\PaymentObserver;
 use BotbleServerSideTracking\Plugin\Services\FrontendScriptRenderer;
+use BotbleServerSideTracking\Plugin\Services\ProductViewsPanelRenderer;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Event;
 
@@ -62,9 +63,10 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
 
             foreach ([
                 ['dashboard', 'Dashboard', 'ti ti-dashboard', 1, 'dashboard'],
-                ['logs', 'Logs', 'ti ti-list-details', 2, 'logs'],
-                ['settings', 'Settings', 'ti ti-settings', 3, 'settings'],
-                ['license', 'License & Updates', 'ti ti-license', 4, 'settings'],
+                ['views-analytics', 'Views Analytics', 'ti ti-chart-histogram', 2, 'views-analytics'],
+                ['logs', 'Logs', 'ti ti-list-details', 3, 'logs'],
+                ['settings', 'Settings', 'ti ti-settings', 4, 'settings'],
+                ['license', 'License & Updates', 'ti ti-license', 5, 'settings'],
             ] as [$route, $name, $icon, $priority, $permission]) {
                 DashboardMenu::registerItem([
                     'id' => 'cms-plugins-botble-server-side-tracking-' . $route,
@@ -90,6 +92,7 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
             Order::observe(OrderObserver::class);
 
             $this->registerFrontendHooks();
+            $this->registerAdminHooks();
         });
     }
 
@@ -102,5 +105,21 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
         }
 
         add_filter('ecommerce_checkout_footer', $render, 980);
+    }
+
+    /**
+     * core_layout_after_content fires on every admin page (see
+     * platform/core/base/resources/views/layouts/master.blade.php) -- the
+     * renderer itself checks Route::currentRouteName() and no-ops
+     * everywhere except the product view page, so this is a genuine no-op
+     * cost elsewhere, not a hidden global side effect.
+     */
+    protected function registerAdminHooks(): void
+    {
+        add_filter(
+            'core_layout_after_content',
+            fn (?string $html): string => app(ProductViewsPanelRenderer::class)->append($html),
+            999
+        );
     }
 }

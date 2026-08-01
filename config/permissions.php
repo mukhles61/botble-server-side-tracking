@@ -11,6 +11,11 @@ return [
         'parent_flag' => 'botble-server-side-tracking.dashboard',
     ],
     [
+        'name' => 'Views Analytics',
+        'flag' => 'botble-server-side-tracking.views-analytics',
+        'parent_flag' => 'botble-server-side-tracking.dashboard',
+    ],
+    [
         'name' => 'Logs',
         'flag' => 'botble-server-side-tracking.logs',
         'parent_flag' => 'botble-server-side-tracking.dashboard',
