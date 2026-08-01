@@ -20,7 +20,7 @@ class SettingsController extends BaseController
 
         return view('plugins/botble-server-side-tracking::settings.index', [
             'settings' => $settings->all(),
-            'duplicateRisk' => (bool) setting('facebook_pixel_id') || (bool) setting('facebook_pixel_enabled'),
+            'duplicateRisk' => (bool) setting('ecommerce_facebook_pixel_enabled') && (bool) setting('ecommerce_facebook_pixel_id'),
         ]);
     }
 
