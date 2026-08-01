@@ -23,6 +23,12 @@ Route::group(['namespace' => 'BotbleServerSideTracking\Plugin\Http\Controllers']
         ], function (): void {
             Route::get('dashboard', 'DashboardController@index')->name('dashboard');
 
+            Route::get('views-analytics', [
+                'uses' => 'ViewsAnalyticsController@index',
+                'as' => 'views-analytics',
+                'permission' => 'botble-server-side-tracking.views-analytics',
+            ]);
+
             Route::get('logs', [
                 'uses' => 'LogsController@index',
                 'as' => 'logs',
