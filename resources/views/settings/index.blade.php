@@ -94,8 +94,9 @@
                 <x-core::icon name="ti ti-alert-triangle" class="mt-1" />
                 <div>
                     <strong>Possible duplicate tracking.</strong>
-                    Botble's built-in Facebook Pixel settings appear to be configured. Disable the Pixel there,
-                    or turn off "Let plugin manage Meta Pixel events" below, to avoid double-counted events.
+                    Botble's built-in Facebook Pixel settings appear to be configured.
+                    <a href="{{ route('settings.website-tracking') }}#ecommerce_facebook_pixel_enabled" target="_blank" rel="noopener">Disable the Pixel there</a>,
+                    or turn off <a href="#browser_plugin_manage_meta">"Let plugin manage Meta Pixel events"</a> below, to avoid double-counted events.
                 </div>
             </div>
         @endif
@@ -115,7 +116,7 @@
                             <div class="col-md-6">
                                 @if ($type === 'checkbox')
                                     <label class="form-check form-switch mb-0">
-                                        <input class="form-check-input" type="checkbox" name="{{ $key }}" value="1" @checked((bool) $value)>
+                                        <input class="form-check-input" id="{{ $key }}" type="checkbox" name="{{ $key }}" value="1" @checked((bool) $value)>
                                         <span class="form-check-label fw-medium">{{ $label }}</span>
                                     </label>
                                 @else
