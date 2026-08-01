@@ -16,15 +16,20 @@ class ViewsAnalyticsController extends BaseController
             ? $request->input('range')
             : 'last_30_days';
 
-        $sort = in_array($request->input('sort'), ['most_viewed', 'best_conversion', 'most_fb_clicks'], true)
+        $sort = in_array($request->input('sort'), ViewsAnalyticsService::SORTS, true)
             ? $request->input('sort')
             : 'most_viewed';
 
+        [$from, $to] = $analytics->resolveRange($range, $request->input('date_from'), $request->input('date_to'));
+
         return view('plugins/botble-server-side-tracking::views-analytics.index', [
-            'cards' => $analytics->summaryCards(),
-            'rows' => $analytics->productPerformance($range, $sort),
+            'cards' => $analytics->summaryCards($from, $to),
+            'rows' => $analytics->productPerformance($from, $to, $sort),
             'range' => $range,
             'sort' => $sort,
+            'from' => $from,
+            'to' => $to,
+            'rangeLabel' => $analytics->rangeLabel($range, $from, $to),
         ]);
     }
 }
