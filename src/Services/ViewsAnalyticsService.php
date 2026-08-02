@@ -21,14 +21,27 @@ use Illuminate\Support\Facades\DB;
  */
 class ViewsAnalyticsService
 {
-    public const RANGES = ['today', 'last_7_days', 'last_30_days', 'all_time'];
+    public const RANGES = ['today', 'last_7_days', 'last_30_days', 'all_time', 'custom'];
+
+    public const SORTS = ['most_viewed', 'best_conversion', 'most_fb_clicks', 'most_recent_order'];
 
     /**
      * @return array{0: ?Carbon, 1: ?Carbon}
      */
-    public function resolveRange(string $range): array
+    public function resolveRange(string $range, ?string $customFrom = null, ?string $customTo = null): array
     {
         $today = Carbon::today();
+
+        if ($range === 'custom') {
+            $from = $customFrom ? Carbon::parse($customFrom)->startOfDay() : $today->copy()->subDays(29);
+            $to = $customTo ? Carbon::parse($customTo)->startOfDay() : $today->copy();
+
+            if ($from->greaterThan($to)) {
+                [$from, $to] = [$to->copy(), $from->copy()];
+            }
+
+            return [$from, $to];
+        }
 
         return match ($range) {
             'today' => [$today->copy(), $today->copy()],
@@ -38,14 +51,42 @@ class ViewsAnalyticsService
         };
     }
 
-    public function summaryCards(): array
+    /**
+     * Human label for the active range -- used on the "Views"/"FB catalog
+     * clicks" card titles and the product performance card header, so they
+     * visibly say what period the numbers below them actually cover.
+     */
+    public function rangeLabel(string $range, ?Carbon $from, ?Carbon $to): string
     {
-        $today = Carbon::today()->toDateString();
+        return match ($range) {
+            'today' => 'Today',
+            'last_7_days' => 'Last 7 days',
+            'all_time' => 'All time',
+            'custom' => ($from && $to)
+                ? ($from->isSameDay($to) ? $from->format('M j, Y') : $from->format('M j, Y') . ' - ' . $to->format('M j, Y'))
+                : 'Custom range',
+            default => 'Last 30 days',
+        };
+    }
 
+    /**
+     * "Views" and "FB catalog clicks" follow whatever range is active --
+     * that's the whole point (see rangeLabel()). "Total views (all-time)"
+     * is deliberately NOT range-dependent: it's a fixed lifetime anchor to
+     * compare the filtered number against, by design (confirmed with the
+     * user rather than assumed) -- it naturally reads the same as "Views"
+     * only when the "All time" range happens to be active, which is
+     * expected agreement, not a bug.
+     */
+    public function summaryCards(?Carbon $from, ?Carbon $to): array
+    {
         return [
-            'views_today' => (int) ProductView::query()->where('date', $today)->sum('views'),
+            'views_in_range' => (int) ProductView::query()
+                ->when($from, fn ($q) => $q->where('date', '>=', $from->toDateString()))
+                ->when($to, fn ($q) => $q->where('date', '<=', $to->toDateString()))
+                ->sum('views'),
             'total_views' => (int) ProductView::query()->sum('views'),
-            'fb_clicks_today' => $this->facebookClickEvents(Carbon::today(), Carbon::today())->count(),
+            'fb_clicks_in_range' => $this->facebookClickEvents($from, $to)->count(),
         ];
     }
 
@@ -84,12 +125,10 @@ class ViewsAnalyticsService
     }
 
     /**
-     * @return Collection<int, array{product_id: int, name: string, views: int, fb_clicks: int, orders: int, conversion_rate: ?float}>
+     * @return Collection<int, array{product_id: int, name: string, views: int, fb_clicks: int, orders: int, conversion_rate: ?float, last_order_date: ?string}>
      */
-    public function productPerformance(string $range, string $sort): Collection
+    public function productPerformance(?Carbon $from, ?Carbon $to, string $sort): Collection
     {
-        [$from, $to] = $this->resolveRange($range);
-
         $viewsQuery = ProductView::query()->select('product_id', DB::raw('SUM(views) as total'));
 
         if ($from) {
@@ -109,10 +148,16 @@ class ViewsAnalyticsService
             ->filter(fn ($row): bool => is_numeric($row->pid))
             ->mapWithKeys(fn ($row): array => [(int) $row->pid => (int) $row->total]);
 
+        // Count and last-order-date share the exact same completed-orders-in-range
+        // base query, so both come from one grouped query rather than two.
         $ordersQuery = OrderProduct::query()
             ->join('ec_orders', 'ec_orders.id', '=', 'ec_order_product.order_id')
             ->where('ec_orders.status', OrderStatusEnum::COMPLETED)
-            ->select('ec_order_product.product_id', DB::raw('COUNT(*) as total'));
+            ->select(
+                'ec_order_product.product_id',
+                DB::raw('COUNT(*) as total'),
+                DB::raw('MAX(ec_orders.created_at) as last_order')
+            );
 
         if ($from) {
             $ordersQuery->where('ec_orders.created_at', '>=', $from->copy()->startOfDay());
@@ -122,10 +167,10 @@ class ViewsAnalyticsService
             $ordersQuery->where('ec_orders.created_at', '<=', $to->copy()->endOfDay());
         }
 
-        $ordersByProduct = $ordersQuery->groupBy('ec_order_product.product_id')->pluck('total', 'ec_order_product.product_id');
+        $ordersData = $ordersQuery->groupBy('ec_order_product.product_id')->get()->keyBy('product_id');
 
         $productIds = collect($viewsByProduct->keys())
-            ->merge($ordersByProduct->keys())
+            ->merge($ordersData->keys())
             ->merge($fbByProduct->keys())
             ->unique()
             ->values();
@@ -136,9 +181,10 @@ class ViewsAnalyticsService
 
         $names = Product::query()->whereIn('id', $productIds)->pluck('name', 'id');
 
-        $rows = $productIds->map(function ($id) use ($names, $viewsByProduct, $fbByProduct, $ordersByProduct): array {
+        $rows = $productIds->map(function ($id) use ($names, $viewsByProduct, $fbByProduct, $ordersData): array {
             $views = (int) ($viewsByProduct[$id] ?? 0);
-            $orders = (int) ($ordersByProduct[$id] ?? 0);
+            $orderRow = $ordersData[$id] ?? null;
+            $orders = (int) ($orderRow->total ?? 0);
 
             return [
                 'product_id' => (int) $id,
@@ -147,12 +193,14 @@ class ViewsAnalyticsService
                 'fb_clicks' => (int) ($fbByProduct[$id] ?? 0),
                 'orders' => $orders,
                 'conversion_rate' => $views > 0 ? round($orders / $views * 100, 2) : null,
+                'last_order_date' => $orderRow->last_order ?? null,
             ];
         });
 
         return match ($sort) {
             'best_conversion' => $rows->sortByDesc(fn (array $row) => $row['conversion_rate'] ?? -1)->values(),
             'most_fb_clicks' => $rows->sortByDesc('fb_clicks')->values(),
+            'most_recent_order' => $rows->sortByDesc(fn (array $row) => $row['last_order_date'] ?? '')->values(),
             default => $rows->sortByDesc('views')->values(), // most_viewed
         };
     }
