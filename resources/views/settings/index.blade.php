@@ -65,6 +65,7 @@
                 ['browser_add_event_id', 'Add eventID to browser events', 'checkbox', null, 'Attaches the shared eventID so Meta can deduplicate browser and server copies of the same event.'],
                 ['browser_send_server_copy', 'Send server copy for retargeting events', 'checkbox', null, 'Mirrors browser events through the Conversions API for better match quality.'],
                 ['browser_plugin_manage_meta', 'Let plugin manage Meta Pixel events', 'checkbox', null, 'Turn off if another integration already fires Meta Pixel events, to avoid double counting.'],
+                ['dedupe_gtm_loader', 'Prevent duplicate GTM loader', 'checkbox', null, 'Botble prints the Google Tag Manager loader twice on the checkout and order-success pages, which makes every GTM tag (GA4, Meta, Clarity…) fire twice. When on, the repeated loader is removed from the page output; the begin_checkout / purchase data layer pushes are kept. Other pages are not affected. Turn off only to restore Botble\'s default output.'],
             ],
         ],
         'Security' => [

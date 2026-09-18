@@ -53,6 +53,7 @@ class TrackingSettings
         'browser_add_event_id' => true,
         'browser_send_server_copy' => true,
         'browser_plugin_manage_meta' => true,
+        'dedupe_gtm_loader' => true,
 
         // Security
         'secret_endpoint_token' => '',
