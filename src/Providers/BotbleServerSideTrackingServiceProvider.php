@@ -9,6 +9,7 @@ use Botble\Base\Traits\LoadAndPublishDataTrait;
 use Botble\Ecommerce\Events\OrderPlacedEvent;
 use Botble\Ecommerce\Models\Order;
 use Botble\Payment\Models\Payment;
+use Botble\Theme\Facades\Theme;
 use BotbleServerSideTracking\Plugin\Console\Commands\LicenseManagerVerifyCommand;
 use BotbleServerSideTracking\Plugin\Listeners\SaveOrderTrackingPayload;
 use BotbleServerSideTracking\Plugin\Listeners\SendPurchaseForFreeOrder;
@@ -92,8 +93,28 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
             Order::observe(OrderObserver::class);
 
             $this->registerFrontendHooks();
+            $this->registerGtmScriptOverride();
             $this->registerAdminHooks();
         });
+    }
+
+    /**
+     * EcommerceHelper::viewPath() resolves "<active theme>::views.ecommerce.<view>"
+     * before falling back to the ecommerce plugin's own view, and prependNamespace()
+     * puts this plugin's directory first in that namespace, so
+     * resources/views/theme-overrides/views/ecommerce/includes/gtm-script.blade.php
+     * supersedes the core GTM browser script -- no core plugin or theme file is edited.
+     *
+     * The core script's `//` comments break once the optimize package collapses the
+     * page onto one line (ecommerce 3.11.10), which silently kills every client-side
+     * GTM event; see the override view's header for the rules that keep it safe.
+     */
+    protected function registerGtmScriptOverride(): void
+    {
+        $this->app['view']->prependNamespace(
+            Theme::getThemeNamespace(),
+            __DIR__ . '/../../resources/views/theme-overrides'
+        );
     }
 
     protected function registerFrontendHooks(): void
