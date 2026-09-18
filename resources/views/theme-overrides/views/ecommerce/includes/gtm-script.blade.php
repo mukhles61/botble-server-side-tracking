@@ -27,9 +27,13 @@
         dispatches ecommerce.cart.added.
       - There is no pre-AJAX add_to_cart push: an event is only pushed once the server has
         confirmed the add (ecommerce.cart.added), so failed adds push nothing.
-      - When the SST frontend script has just sent a Meta AddToCart for this click, its
-        event id is added to the push as event_id so a GTM Meta Pixel tag can reuse it as
-        the eventID and Meta can de-duplicate it against the browser/server SST copies.
+      - When the SST frontend script has just recorded a Meta AddToCart for this click, the push
+        also carries event_id, content_ids and contents -- exactly the values SST sent to its
+        server copy. event_id lets a GTM Meta Pixel tag reuse it as the eventID so Meta can
+        de-duplicate. content_ids / contents are the Meta CATALOG identifier (numeric
+        ec_products.id, the feed's <g:id>) for the Meta tag to use. They are separate,
+        additive keys: items[] (and its item_id, which core sets to SKU or id) is untouched,
+        so GA4 keeps receiving exactly what it did before.
 --}}
 @php
     $gtmType = setting('google_tag_manager_type');
@@ -100,7 +104,7 @@
         return formattedCategories;
     }
 
-    function takeSstEventId(eventName) {
+    function takeSstEvent(eventName) {
         var sst = window.botbleSstEventIds && window.botbleSstEventIds[eventName];
 
         if (!sst) {
@@ -109,7 +113,7 @@
 
         delete window.botbleSstEventIds[eventName];
 
-        return (Date.now() - sst.at) < sstEventIdMaxAge ? sst.id : null;
+        return (Date.now() - sst.at) < sstEventIdMaxAge ? sst : null;
     }
 
     function getProductDataFromElement($element) {
@@ -176,10 +180,15 @@
         };
 
         if (eventName === 'add_to_cart') {
-            var eventId = takeSstEventId('AddToCart');
+            var sst = takeSstEvent('AddToCart');
 
-            if (eventId) {
-                payload.event_id = eventId;
+            if (sst) {
+                payload.event_id = sst.id;
+
+                if (sst.content_ids && sst.content_ids.length) {
+                    payload.content_ids = sst.content_ids;
+                    payload.contents = sst.contents;
+                }
             }
         }
 

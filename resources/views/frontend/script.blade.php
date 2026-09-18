@@ -63,7 +63,12 @@
 
         if (eventId) {
             window.botbleSstEventIds = window.botbleSstEventIds || {};
-            window.botbleSstEventIds[name] = { id: eventId, at: now };
+            window.botbleSstEventIds[name] = {
+                id: eventId,
+                at: now,
+                content_ids: data && data.content_ids ? data.content_ids.slice() : [],
+                contents: data && data.contents ? JSON.parse(JSON.stringify(data.contents)) : []
+            };
         }
 
         if (manageMeta && typeof fbq === 'function') {
