@@ -61,6 +61,11 @@
         var eventId = addEventId ? id(name) : undefined;
         var pixelOptions = eventId ? { eventID: eventId } : undefined;
 
+        if (eventId) {
+            window.botbleSstEventIds = window.botbleSstEventIds || {};
+            window.botbleSstEventIds[name] = { id: eventId, at: now };
+        }
+
         if (manageMeta && typeof fbq === 'function') {
             fbq('track', name, data || {}, pixelOptions);
         }
@@ -120,7 +125,21 @@
             if (!button) return;
 
             var data = pageData();
-            var qty = document.querySelector('[name="qty"], [name="quantity"]')?.value || 1;
+            var form = button.closest('form');
+            var clickedId = button.getAttribute('data-id') || form?.querySelector('[name="id"]')?.value;
+
+            var otherProduct = !!clickedId && String(clickedId) !== (data.content_ids || [])[0];
+
+            if (otherProduct) {
+                data.content_ids = [String(clickedId)];
+                data.contents = [{ id: String(clickedId), quantity: 1 }];
+                delete data.content_name;
+                delete data.value;
+            }
+
+            var qtyInput = (form || button.closest('tr'))?.querySelector('[name="qty"], [name="quantity"]')
+                || (otherProduct ? null : document.querySelector('[name="qty"], [name="quantity"]'));
+            var qty = qtyInput?.value || 1;
             if (data.contents && data.contents[0]) data.contents[0].quantity = parseInt(qty, 10) || 1;
             send('AddToCart', data);
         }, true);

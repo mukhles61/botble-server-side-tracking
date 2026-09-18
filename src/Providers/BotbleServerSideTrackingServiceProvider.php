@@ -11,6 +11,7 @@ use Botble\Ecommerce\Models\Order;
 use Botble\Payment\Models\Payment;
 use Botble\Theme\Facades\Theme;
 use BotbleServerSideTracking\Plugin\Console\Commands\LicenseManagerVerifyCommand;
+use BotbleServerSideTracking\Plugin\Listeners\CorrectAddToCartTrackingQuantity;
 use BotbleServerSideTracking\Plugin\Listeners\SaveOrderTrackingPayload;
 use BotbleServerSideTracking\Plugin\Listeners\SendPurchaseForFreeOrder;
 use BotbleServerSideTracking\Plugin\Listeners\SendPurchaseOnInstantPayment;
@@ -19,6 +20,7 @@ use BotbleServerSideTracking\Plugin\Observers\PaymentObserver;
 use BotbleServerSideTracking\Plugin\Services\FrontendScriptRenderer;
 use BotbleServerSideTracking\Plugin\Services\ProductViewsPanelRenderer;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Support\Facades\Event;
 
 class BotbleServerSideTrackingServiceProvider extends ServiceProvider
@@ -85,6 +87,7 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
             Event::listen(OrderPlacedEvent::class, SaveOrderTrackingPayload::class);
             Event::listen(OrderPlacedEvent::class, SendPurchaseOnInstantPayment::class);
             Event::listen(OrderPlacedEvent::class, SendPurchaseForFreeOrder::class);
+            Event::listen(RequestHandled::class, CorrectAddToCartTrackingQuantity::class);
 
             if (is_plugin_active('payment')) {
                 Payment::observe(PaymentObserver::class);
