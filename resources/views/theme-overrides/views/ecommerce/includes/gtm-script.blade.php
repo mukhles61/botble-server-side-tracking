@@ -18,12 +18,18 @@
         shape GoogleTagManager::render() uses for the server-rendered view_item /
         begin_checkout / purchase events -- so existing GTM Custom Event triggers match.
         gtag() is used only for the direct GA4 "id" setup, where there is no GTM container.
-      - add_to_cart quantity/value come from the quantity the customer actually chose at
-        click time. The server's extra_data carries the cart LINE total, which over-reports
-        on repeat adds of the same product. Paths with no click (upsell "add all") fall back
-        to the server value.
+      - add_to_cart quantity/value come from the quantity that was actually submitted. Core's
+        extra_data carries the cart LINE total (which over-reports on repeat adds), so
+        CorrectAddToCartTrackingQuantity rewrites extra_data.quantity in the add-to-cart
+        response; this script only has to read it. Do not try to recover the quantity from a
+        click or from the form here: the sticky button re-triggers a jQuery click on the main
+        form's button (no native event), and the theme resets the qty input to 1 before it
+        dispatches ecommerce.cart.added.
       - There is no pre-AJAX add_to_cart push: an event is only pushed once the server has
-        confirmed the add (ecommerce.cart.added).
+        confirmed the add (ecommerce.cart.added), so failed adds push nothing.
+      - When the SST frontend script has just sent a Meta AddToCart for this click, its
+        event id is added to the push as event_id so a GTM Meta Pixel tag can reuse it as
+        the eventID and Meta can de-duplicate it against the browser/server SST copies.
 --}}
 @php
     $gtmType = setting('google_tag_manager_type');
@@ -45,7 +51,7 @@
     var useGtag = {{ $gtmType === 'id' ? 'true' : 'false' }};
     var currency = @json(get_application_currency()->title);
     var trackedEvents = window.gtmTrackedEvents = window.gtmTrackedEvents || {};
-    var clickedQuantity = typeof WeakMap === 'function' ? new WeakMap() : null;
+    var sstEventIdMaxAge = 10000;
 
     function isEventTracked(eventName, productId) {
         var key = eventName + '_' + (productId || 'global');
@@ -94,12 +100,16 @@
         return formattedCategories;
     }
 
-    function toElement(element) {
-        if (element && element.jquery) {
-            return element[0] || null;
+    function takeSstEventId(eventName) {
+        var sst = window.botbleSstEventIds && window.botbleSstEventIds[eventName];
+
+        if (!sst) {
+            return null;
         }
 
-        return element || null;
+        delete window.botbleSstEventIds[eventName];
+
+        return (Date.now() - sst.at) < sstEventIdMaxAge ? sst.id : null;
     }
 
     function getProductDataFromElement($element) {
@@ -159,11 +169,21 @@
             return;
         }
 
-        pushEvent(eventName, {
+        var payload = {
             currency: currency,
             value: (parseFloat(productData.price) || 0) * productData.quantity,
             items: [productData]
-        });
+        };
+
+        if (eventName === 'add_to_cart') {
+            var eventId = takeSstEventId('AddToCart');
+
+            if (eventId) {
+                payload.event_id = eventId;
+            }
+        }
+
+        pushEvent(eventName, payload);
     }
 
     function trackWishlistOrCompareEvent(eventName, detail) {
@@ -186,35 +206,9 @@
         });
     }
 
-    function readClickedQuantity(button) {
-        var scope = button.closest('form') || button.closest('tr');
-        var input = scope ? scope.querySelector('input[name="qty"]') : null;
-        var quantity = input ? parseInt(input.value, 10) : 1;
-
-        return quantity > 0 ? quantity : 1;
-    }
-
     function boot() {
-        if (clickedQuantity) {
-            document.addEventListener('click', function (event) {
-                var button = event.target && event.target.closest ? event.target.closest('button, a, input[type="submit"]') : null;
-
-                if (button) {
-                    clickedQuantity.set(button, readClickedQuantity(button));
-                }
-            }, true);
-        }
-
         document.addEventListener('ecommerce.cart.added', function (e) {
-            var button = toElement(e.detail.element);
-            var quantity = null;
-
-            if (clickedQuantity && button && clickedQuantity.has(button)) {
-                quantity = clickedQuantity.get(button);
-                clickedQuantity.delete(button);
-            }
-
-            trackCartEvent('add_to_cart', e.detail, quantity);
+            trackCartEvent('add_to_cart', e.detail, null);
         });
 
         document.addEventListener('ecommerce.cart.removed', function (e) {
