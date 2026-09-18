@@ -18,6 +18,7 @@ use BotbleServerSideTracking\Plugin\Listeners\SendPurchaseOnInstantPayment;
 use BotbleServerSideTracking\Plugin\Observers\OrderObserver;
 use BotbleServerSideTracking\Plugin\Observers\PaymentObserver;
 use BotbleServerSideTracking\Plugin\Services\FrontendScriptRenderer;
+use BotbleServerSideTracking\Plugin\Services\GtmLoaderDeduplicator;
 use BotbleServerSideTracking\Plugin\Services\ProductViewsPanelRenderer;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Http\Events\RequestHandled;
@@ -129,6 +130,20 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
         }
 
         add_filter('ecommerce_checkout_footer', $render, 980);
+
+        // The ecommerce checkout layout prints the GTM loader in <head> and again in the footer;
+        // see GtmLoaderDeduplicator. Both passes run after every core callback.
+        add_filter(
+            'ecommerce_checkout_header',
+            fn (?string $html): ?string => app(GtmLoaderDeduplicator::class)->rememberLoaderEmittedByHeader($html),
+            GtmLoaderDeduplicator::PRIORITY
+        );
+
+        add_filter(
+            'ecommerce_checkout_footer',
+            fn (?string $html): ?string => app(GtmLoaderDeduplicator::class)->removeLoaderRepeatedByFooter($html),
+            GtmLoaderDeduplicator::PRIORITY
+        );
     }
 
     /**
