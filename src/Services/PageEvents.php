@@ -31,6 +31,13 @@ class PageEvents
 {
     protected const ATTRIBUTE = 'botble_sst_page_events';
 
+    /**
+     * The dataLayer keys the GTM Meta tags read. GTM keeps a key until something overwrites it, so a push that carries
+     * no event_id (a repeat visit, a reloaded thank-you page) would otherwise be read with whatever an earlier push left
+     * behind. Such pushes blank these keys explicitly instead.
+     */
+    protected const META_KEYS = ['event_id', 'content_ids', 'contents', 'content_type', 'content_name', 'num_items', 'meta_value', 'order_id'];
+
     public function __construct(protected TrackingSettings $settings, protected PayloadBuilder $builder)
     {
     }
@@ -159,7 +166,7 @@ class PageEvents
         $descriptor = $this->events()[$name] ?? null;
 
         if (! $descriptor || ! $descriptor['event_id']) {
-            return $data;
+            return $data + array_fill_keys(self::META_KEYS, '');
         }
 
         $data['event_id'] = $descriptor['event_id'];

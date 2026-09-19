@@ -55,6 +55,7 @@ class TrackingSettings
         'browser_plugin_manage_meta' => true,
         'dedupe_gtm_loader' => true,
         'strip_native_meta_pixel' => false,
+        'meta_disable_history_pageview' => true,
 
         // Security
         'secret_endpoint_token' => '',

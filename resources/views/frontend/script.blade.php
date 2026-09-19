@@ -16,6 +16,12 @@
       InitiateCheckout,     begin_checkout / purchase dataLayer events carry the same id.
       Purchase
 
+    GTM keeps every dataLayer key until something overwrites it, so an event_id left behind by one event would satisfy the
+    "event_id is not empty" trigger of a LATER push that carries none (Botble's google-ads-conversion partial pushes a second,
+    id-less `purchase` on window load, after this script's page_view). releaseMetaFields() blanks the Meta keys right after
+    each push this script makes, so an id can only ever be read by the push that carries it. A normal AddToCart is pushed by the
+    gtm-script override right after trackAddToCart returns (synchronously), so its release is scheduled with setTimeout 0.
+
     RULES FOR EDITING THE JS BELOW (Botble's optimize package deletes every newline from the page):
       1. No `//` line comments inside <script> -- the first one would comment out the rest of the script.
       2. End every statement with a semicolon.
@@ -33,6 +39,7 @@
     var storeCurrency = @json($currency);
     var pageEvents = @json($pageEvents);
     var pendingKey = 'botble_sst_pending_add_to_cart';
+    var metaFieldKeys = ['event_id', 'content_ids', 'contents', 'content_type', 'content_name', 'num_items', 'meta_value', 'order_id'];
     var pendingMaxAge = 600000;
     var metaCookieMaxWait = 1500;
     var metaCookiePoll = 100;
@@ -168,6 +175,17 @@
         return { event_id: recorded.id, content_ids: recorded.content_ids, contents: recorded.contents, content_type: 'product', meta_value: recorded.value };
     }
 
+    function releaseMetaFields() {
+        var release = {};
+
+        metaFieldKeys.forEach(function (key) {
+            release[key] = '';
+        });
+
+        window.dataLayer = window.dataLayer || [];
+        window.dataLayer.push(release);
+    }
+
     function requestedProductId(element) {
         var node = element && element.jquery ? element[0] : element;
 
@@ -197,7 +215,13 @@
 
     window.botbleSst = {
         trackAddToCart: function (element, item) {
-            return trackAddedItem(requestedProductId(element), item);
+            var fields = trackAddedItem(requestedProductId(element), item);
+
+            if (fields) {
+                setTimeout(releaseMetaFields, 0);
+            }
+
+            return fields;
         }
     };
 
@@ -249,6 +273,7 @@
 
         window.dataLayer = window.dataLayer || [];
         window.dataLayer.push(push);
+        releaseMetaFields();
     }
 
     function trackRememberedBuyNows() {
@@ -301,6 +326,7 @@
         if (view) {
             window.dataLayer = window.dataLayer || [];
             window.dataLayer.push({ event: 'page_view', event_id: view.id, currency: storeCurrency });
+            releaseMetaFields();
         }
 
         pageEvents.forEach(function (pageEvent) {

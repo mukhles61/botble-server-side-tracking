@@ -10,6 +10,9 @@
  * What is EMULATED: Google Tag Manager itself. A tiny evaluator applies the two trigger filter kinds the fragment uses
  * (Custom Event name, Match RegEx on the event_id variable) and substitutes {{variables}} as JavaScript literals, the way GTM
  * does inside Custom HTML. It does not prove GTM's own trigger engine -- preview the container in GTM before publishing.
+ * It DOES model the one GTM behaviour that matters here: the data model is persistent. Every key of every push stays until a
+ * later push overwrites it, and a Data Layer Variable reads that merged state, not the push that fired the trigger. A push
+ * that omits event_id therefore reads back the last one anything left behind (see the "real pages" section below).
  *
  * usage: node gtm-tags.test.js <fixtures.json> <dir with manage-off.js>
  */
@@ -66,6 +69,27 @@ function fire(event) {
     return calls.map((call) => ({ tag: call.tag, name: call.args[1], params: call.args[2], eventID: call.args[3] && call.args[3].eventID }));
 }
 
+/* GTM's persistent data model: one instance per page load; push() returns the fbq calls that push caused */
+function gtmPage() {
+    const model = {};
+    const calls = [];
+
+    return {
+        calls,
+        model,
+        push(entry) {
+            Object.keys(entry).forEach((key) => { if (entry[key] !== undefined) model[key] = entry[key]; });
+
+            if (entry.event === undefined) return [];
+
+            const fired = fire(Object.assign({}, model, { event: entry.event }));
+            calls.push(...fired);
+
+            return fired;
+        },
+    };
+}
+
 /* PageView and AddToCart: real storefront script output */
 {
     const env = makeEnv(OFF, Object.assign({ href: 'https://shop.test/products/a' }, READY));
@@ -114,6 +138,77 @@ t('G12 unrelated events fire nothing', fire({ event: 'gtm.js' }).length === 0 &&
 t('G13 the fragment has 4 tags, 4 triggers, 9 variables and no AddToCart tag (the existing one keeps working)', container.tag.length === 4 && container.trigger.length === 4 && container.variable.length === 9 && !container.tag.some((tag) => /AddToCart/.test(tag.name)));
 t('G14 every trigger id referenced by a tag exists', container.tag.every((tag) => tag.firingTriggerId.every((id) => container.trigger.some((trigger) => trigger.triggerId === id))));
 t('G15 no hard-coded pixel id / currency / container id in any tag', !container.tag.some((tag) => /\b\d{15}\b|BDT|GTM-[A-Z0-9]{6,}/.test(JSON.stringify(tag))) );
+
+/*
+ * REAL PAGES, in the order the browser runs them: (1) the inline dataLayer push Botble renders while the HTML is parsed,
+ * (2) the storefront script's own pushes at DOMContentLoaded, (3) whatever the theme pushes on window load. On the
+ * thank-you page (3) is Botble's google-ads-conversion partial: a SECOND, id-less `purchase`.
+ * Before releaseMetaFields() the page_view id from (2) was still in GTM's model when (3) arrived, so the Purchase trigger
+ * ("event_id is not empty") passed and a second browser Purchase went to Meta carrying a PageView id.
+ */
+function realPage(corePush, coreEvent, options = {}) {
+    const env = makeEnv(OFF, { href: 'https://shop.test/checkout/tok/success', path: '/checkout/tok/success', readyState: 'loading', cookies: READY.cookies });
+    const gtm = gtmPage();
+
+    if (corePush) gtm.push(Object.assign({ event: coreEvent }, corePush));
+
+    env.fireDocument('DOMContentLoaded', {});
+    env.pushes.filter((entry) => options.keepReleases !== false || entry.event).forEach((entry) => gtm.push(entry));
+
+    if (options.bareLoadPush) gtm.push(options.bareLoadPush);
+
+    return { env, gtm, meta: gtm.calls.map((call) => ({ name: call.name, id: call.eventID })) };
+}
+
+const bare = { event: 'purchase', ecommerce: { transaction_id: '#1', value: 100, currency: 'USD', items: [{ item_id: 'SKU' }] } };
+const purchaseFixture = fixtures.purchase;
+const orderCode = purchaseFixture.descriptor.event_id;
+const thankYou = realPage(purchaseFixture.push, 'purchase', { bareLoadPush: bare });
+const purchases = thankYou.meta.filter((call) => call.name === 'Purchase');
+const pageViews = thankYou.meta.filter((call) => call.name === 'PageView');
+const pageViewServer = thankYou.env.beacons.filter((b) => b.event_name === 'PageView');
+
+t('P1 thank-you page (core push, page_view, Botble\'s id-less load-time purchase): exactly ONE browser Purchase', purchases.length === 1, thankYou.meta);
+t('P2 that Purchase carries the order code, exactly the server Purchase event_id', purchases[0] && purchases[0].id === orderCode && orderCode === purchaseFixture.descriptor.event_id, { browser: purchases[0], server: purchaseFixture.descriptor.event_id });
+t('P3 the browser PageView keeps its own id, the same one its server copy carries', pageViews.length === 1 && pageViews[0].id === pageViewServer[0].event_id && /^sst_PageView_/.test(pageViews[0].id), { pageViews, pageViewServer });
+t('P4 no browser Purchase ever carries a PageView / ViewContent / AddToCart / InitiateCheckout id', thankYou.meta.filter((call) => call.name === 'Purchase').every((call) => !/^sst_/.test(call.id)), thankYou.meta);
+
+const control = realPage(purchaseFixture.push, 'purchase', { bareLoadPush: bare, keepReleases: false });
+const controlPurchases = control.meta.filter((call) => call.name === 'Purchase');
+t('P5 control (the release pushes removed = the old behaviour): this test DOES catch the bug -- two Purchases, one with a PageView id', controlPurchases.length === 2 && controlPurchases.some((call) => /^sst_PageView_/.test(call.id)), control.meta);
+
+const reloaded = realPage(purchaseFixture.suppressedPush, 'purchase', { bareLoadPush: bare });
+t('P6 reloading the thank-you page: no browser Purchase at all (the guarded push carries blank keys), PageView still exactly one', reloaded.meta.filter((call) => call.name === 'Purchase').length === 0 && reloaded.meta.filter((call) => call.name === 'PageView').length === 1, reloaded.meta);
+
+const pages = [];
+
+for (const [label, key, name] of [['ViewContent', 'viewContent', 'view_item'], ['InitiateCheckout', 'initiateCheckout', 'begin_checkout']]) {
+    const page = realPage(fixtures[key].push, name, { bareLoadPush: { event: name, ecommerce: { items: [] } } });
+    const own = page.meta.filter((call) => call.name === label);
+    const server = fixtures[key].descriptor;
+    pages.push(page);
+
+    t('P7 ' + label + ' page: exactly one browser ' + label + ', eventID === the server event_id, never a PageView id', own.length === 1 && own[0].id === server.event_id && /^sst_/.test(own[0].id) && !/^sst_PageView_/.test(own[0].id), page.meta);
+    t('P8 ' + label + ' page: an id-less repeat of the same event (theme / partial pushing it again) fires no second Meta ' + label, own.length === 1, page.meta);
+}
+
+/* an AddToCart, then any id-less push of another event on the same page load (quick view, a theme re-push...) */
+for (const released of [true, false]) {
+    const env = makeEnv(OFF, { href: 'https://shop.test/products/a', readyState: 'complete', cookies: READY.cookies });
+    const gtm = gtmPage();
+    const start = env.pushes.length;
+    const fields = env.track(button({ formId: 16 }), { item_id: 'SKU', quantity: 1, price: 340 });
+
+    gtm.push(Object.assign({ event: 'add_to_cart', items: [{ item_id: 'SKU' }] }, fields));
+    if (released) env.advance(0);
+    env.pushes.slice(start).forEach((entry) => gtm.push(entry));
+    gtm.push({ event: 'view_item', ecommerce: { items: [{ item_id: 'OTHER' }] } });
+
+    const viewContent = gtm.calls.filter((call) => call.name === 'ViewContent');
+    t(released ? 'P10 AddToCart then an id-less view_item on the same page: no ViewContent is sent under the AddToCart id' : 'P11 control (no release after the add): the same sequence DOES send a ViewContent under the AddToCart id, so P10 is a real test', released ? viewContent.length === 0 : viewContent.length === 1 && /^sst_AddToCart_/.test(viewContent[0].eventID), gtm.calls);
+}
+
+t('P9 every browser Meta event on every page kind carries an id of its own type: PageView sst_PageView_*, ViewContent sst_ViewContent_*, InitiateCheckout sst_InitiateCheckout_*, Purchase the order code', pages.concat([thankYou]).every((page) => page.meta.every((call) => (call.name === 'Purchase' ? call.id === orderCode : new RegExp('^sst_' + call.name + '_').test(call.id)))), pages.map((page) => page.meta));
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
