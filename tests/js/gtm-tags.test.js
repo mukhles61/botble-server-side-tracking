@@ -116,12 +116,8 @@ function gtmPage() {
 }
 
 /* view_item / begin_checkout / purchase: the pushes Botble rendered, from the PHP test */
-for (const [label, key, name, keys] of [
-    ['ViewContent', 'viewContent', 'view_item', ['content_ids', 'contents', 'content_name', 'currency']],
-    ['InitiateCheckout', 'initiateCheckout', 'begin_checkout', ['content_ids', 'contents', 'num_items', 'currency']],
-    ['Purchase', 'purchase', 'purchase', ['content_ids', 'contents', 'order_id', 'currency']],
-]) {
-    const { push, descriptor, suppressedPush } = fixtures[key];
+function checkPush(label, key, name, keys, push) {
+    const { descriptor, suppressedPush } = fixtures[key];
     const calls = fire(Object.assign({ event: name }, push));
     const server = descriptor;
 
@@ -132,6 +128,9 @@ for (const [label, key, name, keys] of [
     t('G9 ' + label + ': browser value === server value', calls[0].params.value === Number(server.custom_data.value), { browser: calls[0].params.value, server: server.custom_data.value });
     t('G10 ' + label + ': a repeat visit (push without event_id) fires no Meta tag', fire(Object.assign({ event: name }, suppressedPush)).length === 0);
 }
+
+checkPush('ViewContent', 'viewContent', 'view_item', ['content_ids', 'contents', 'content_name', 'currency'], fixtures.viewContent.push);
+checkPush('InitiateCheckout', 'initiateCheckout', 'begin_checkout', ['content_ids', 'contents', 'num_items', 'currency'], fixtures.initiateCheckout.push);
 
 t('G11 the theme\'s bare purchase push (no event_id, GA4 "ecommerce" object) does not fire Meta - Purchase', fire({ event: 'purchase', ecommerce: { transaction_id: '#1' } }).length === 0);
 t('G12 unrelated events fire nothing', fire({ event: 'gtm.js' }).length === 0 && fire({ event: 'view_item_list' }).length === 0);
@@ -154,7 +153,7 @@ function realPage(corePush, coreEvent, options = {}) {
         fs.writeFileSync(file, fs.readFileSync(OFF, 'utf8').replace(/var pageEvents = .*?;$/m, () => 'var pageEvents = ' + JSON.stringify(options.pageEvents) + ';'));
     }
 
-    const env = makeEnv(file, { href: 'https://shop.test/checkout/tok/success', path: '/checkout/tok/success', readyState: 'loading', cookies: READY.cookies });
+    const env = makeEnv(file, { href: 'https://shop.test/checkout/tok/success', path: '/checkout/tok/success', readyState: 'loading', cookies: READY.cookies, storage: options.storage });
 
     if (options.pageEvents) fs.unlinkSync(file);
 
@@ -173,7 +172,12 @@ function realPage(corePush, coreEvent, options = {}) {
 const bare = { event: 'purchase', ecommerce: { transaction_id: '#1', value: 100, currency: 'USD', items: [{ item_id: 'SKU' }] } };
 const purchaseFixture = fixtures.purchase;
 const orderCode = purchaseFixture.descriptor.event_id;
-const thankYou = realPage(purchaseFixture.push, 'purchase', { bareLoadPush: bare });
+const approved = { event_name: 'Purchase', event_id: orderCode, custom_data: purchaseFixture.descriptor.custom_data, server_copy: false };
+const thankYou = realPage(purchaseFixture.push, 'purchase', { pageEvents: [approved], bareLoadPush: bare });
+const scriptPurchase = Object.assign({}, thankYou.env.pushes.find((entry) => entry.event === 'purchase'));
+
+t('P0 the core purchase push carries blank Meta keys (it is inline HTML a history restore would replay), the id rides on the script push only', purchaseFixture.push.event_id === '' && scriptPurchase.event_id === orderCode, { core: purchaseFixture.push.event_id, script: scriptPurchase.event_id });
+checkPush('Purchase', 'purchase', 'purchase', ['content_ids', 'contents', 'order_id', 'currency'], scriptPurchase);
 const purchases = thankYou.meta.filter((call) => call.name === 'Purchase');
 const pageViews = thankYou.meta.filter((call) => call.name === 'PageView');
 const pageViewServer = thankYou.env.beacons.filter((b) => b.event_name === 'PageView');
@@ -183,9 +187,11 @@ t('P2 that Purchase carries the order code, exactly the server Purchase event_id
 t('P3 the browser PageView keeps its own id, the same one its server copy carries', pageViews.length === 1 && pageViews[0].id === pageViewServer[0].event_id && /^sst_PageView_/.test(pageViews[0].id), { pageViews, pageViewServer });
 t('P4 no browser Purchase ever carries a PageView / ViewContent / AddToCart / InitiateCheckout id', thankYou.meta.filter((call) => call.name === 'Purchase').every((call) => !/^sst_/.test(call.id)), thankYou.meta);
 
-const control = realPage(purchaseFixture.push, 'purchase', { bareLoadPush: bare, keepReleases: false });
-const controlPurchases = control.meta.filter((call) => call.name === 'Purchase');
-t('P5 control (the release pushes removed = the old behaviour): this test DOES catch the bug -- two Purchases, one with a PageView id', controlPurchases.length === 2 && controlPurchases.some((call) => /^sst_PageView_/.test(call.id)), control.meta);
+const control = gtmPage();
+control.push({ event: 'page_view', event_id: 'sst_PageView_1_abcdefgh' });
+control.push(Object.assign({}, scriptPurchase, { event_id: undefined }));
+const controlPurchases = control.calls.filter((call) => call.name === 'Purchase');
+t('P5 control (a purchase push that OMITS event_id after a page_view = the phantom-Purchase bug): this test DOES catch it -- a Purchase carrying the PageView id', controlPurchases.length === 1 && /^sst_PageView_/.test(controlPurchases[0].eventID), control.calls);
 
 const reloaded = realPage(purchaseFixture.suppressedPush, 'purchase', { bareLoadPush: bare });
 t('P6 reloading the thank-you page: no browser Purchase at all (the guarded push carries blank keys), PageView still exactly one', reloaded.meta.filter((call) => call.name === 'Purchase').length === 0 && reloaded.meta.filter((call) => call.name === 'PageView').length === 1, reloaded.meta);
@@ -223,22 +229,23 @@ t('P9 every browser Meta event on every page kind carries an id of its own type:
 /*
  * PURCHASE PROTECTION: what GTM does on the kinds of thank-you page the plugin can now produce.
  *  approved, revisit (no core push, the session flag is gone): the script pushes the purchase itself
- *  approved, same session (core pushed and carried the id):    the script stays silent
+ *  approved, same session (core pushed, its Meta keys blank):  the script still pushes the one id-bearing purchase
  *  NOT approved (payment pending / denied / already claimed):  a blank core push and no descriptor
  */
-const approved = { event_name: 'Purchase', event_id: orderCode, custom_data: purchaseFixture.descriptor.custom_data, server_copy: false };
-const revisit = realPage(null, null, { pageEvents: [Object.assign({ push_datalayer: true }, approved)], bareLoadPush: bare });
+const revisit = realPage(null, null, { pageEvents: [approved], bareLoadPush: bare });
 const revisitPurchases = revisit.meta.filter((call) => call.name === 'Purchase');
 t('PP1 approved revisit (no core push): exactly ONE browser Purchase, id = the order code, even with the id-less load-time purchase of core after it', revisitPurchases.length === 1 && revisitPurchases[0].id === orderCode, revisit.meta);
 const revisitCall = revisit.gtm.calls.find((call) => call.name === 'Purchase');
 t('PP2 and it carries the same value and contents the server sends, with exactly one PageView of its own id', !!revisitCall && JSON.stringify(revisitCall.params.contents) === JSON.stringify(approved.custom_data.contents) && revisitCall.params.value === approved.custom_data.value && revisit.meta.filter((call) => call.name === 'PageView').length === 1, revisit.meta);
 t('PP3 no browser Purchase ever inherits a PageView id (the release blanks the keys after the plugin push)', revisit.meta.filter((call) => call.name === 'Purchase').every((call) => !/^sst_/.test(call.id)), revisit.meta);
 
-const sameSession = realPage(purchaseFixture.push, 'purchase', { pageEvents: [Object.assign({ push_datalayer: false }, approved)], bareLoadPush: bare });
-t('PP4 approved, same session (the core push carries the id, push_datalayer false): still exactly ONE Purchase, not two', sameSession.meta.filter((call) => call.name === 'Purchase').length === 1, sameSession.meta);
+const sameSession = realPage(purchaseFixture.push, 'purchase', { pageEvents: [approved], bareLoadPush: bare });
+t('PP4 approved, same session (core pushes with blank Meta keys, the script pushes the id): exactly ONE Purchase, carrying the order code', sameSession.meta.filter((call) => call.name === 'Purchase').length === 1 && sameSession.meta.find((call) => call.name === 'Purchase').id === orderCode, sameSession.meta);
 
-const doubled = realPage(purchaseFixture.push, 'purchase', { pageEvents: [Object.assign({ push_datalayer: true }, approved)], bareLoadPush: bare });
-t('PP5 control: if BOTH core and the script pushed the id (what push_datalayer prevents) the GTM tag fires twice, so this test would catch it', doubled.meta.filter((call) => call.name === 'Purchase').length === 2, doubled.meta);
+const tab = new Map();
+const firstVisit = realPage(null, null, { pageEvents: [approved], bareLoadPush: bare, storage: tab });
+const restored = realPage(null, null, { pageEvents: [approved], bareLoadPush: bare, storage: tab });
+t('PP5 the same cached page re-run in the same tab (Back / Forward restore): ONE Purchase the first time, ZERO on the replay', firstVisit.meta.filter((call) => call.name === 'Purchase').length === 1 && restored.meta.filter((call) => call.name === 'Purchase').length === 0, { first: firstVisit.meta, restored: restored.meta });
 
 const notApproved = realPage(purchaseFixture.suppressedPush, 'purchase', { pageEvents: [], bareLoadPush: bare });
 t('PP6 NOT approved (payment pending / denied / already claimed): a blank core push, no descriptor and an id-less load push give ZERO Meta Purchases, PageView still exactly one', notApproved.meta.filter((call) => call.name === 'Purchase').length === 0 && notApproved.meta.filter((call) => call.name === 'PageView').length === 1, notApproved.meta);

@@ -190,6 +190,107 @@ class PurchaseProtectionTest extends BaseTestCase
         $this->assertDenied($order, 'plugin_disabled');
     }
 
+    /* ============================================================================ Browser Purchase ON / OFF */
+
+    public function testBrowserPurchaseOnStillNeedsAConfirmedPayment(): void
+    {
+        $this->configure(['disable_browser_purchase' => false]);
+
+        $decision = app(PurchaseEligibility::class)->decide($this->order('pending'), 'browser');
+        $this->assertFalse($decision->allowed);
+        $this->assertSame('payment_not_confirmed', $decision->reason);
+
+        $decision = app(PurchaseEligibility::class)->decide($this->order('completed'), 'browser');
+        $this->assertTrue($decision->allowed, $decision->reason);
+        $this->assertSame('payment_completed', $decision->reason);
+    }
+
+    public function testBrowserPurchaseOffDeniesTheBrowserChannelWhateverThePaymentStateAndLeavesTheServerChannelUntouched(): void
+    {
+        $this->configure(['disable_browser_purchase' => true]);
+
+        $pending = $this->order('pending');
+        $paid = $this->order('completed');
+        $eligibility = app(PurchaseEligibility::class);
+
+        $this->assertSame('browser_purchase_disabled', $eligibility->decide($pending, 'browser')->reason);
+        $this->assertSame('browser_purchase_disabled', $eligibility->decide($paid, 'browser')->reason);
+        $this->assertSame('browser_purchase_disabled', $eligibility->decide($paid, 'browser', PurchaseEligibility::CONTEXT_RETRY)->reason, 'a retry / arm cannot get round the master switch either');
+
+        $this->assertSame('payment_not_confirmed', $eligibility->decide($pending, 'server')->reason, 'the server decision is exactly what it was');
+        $server = $eligibility->decide($paid, 'server');
+        $this->assertTrue($server->allowed, $server->reason);
+        $this->assertSame('payment_completed', $server->reason);
+    }
+
+    public function testBrowserPurchaseOffStillSendsServerMetaAndGa4AndNeverTouchesTheBrowserClaims(): void
+    {
+        $this->configure(['disable_browser_purchase' => true]);
+        $order = $this->order('pending');
+
+        $this->assertSame([], $this->pageEvents($this->success($order)), 'pending: nothing for the browser');
+
+        $payment = Payment::query()->findOrFail($order->payment_id);
+        $payment->status = 'completed';
+        $payment->save();
+
+        $this->assertSame(1, $this->httpCalls('graph.facebook.com'), 'server Meta Purchase at confirmation, unaffected');
+        $this->assertSame(1, $this->httpCalls('google-analytics.com'), 'server GA4 Purchase at confirmation, unaffected');
+
+        $html = $this->success($order);
+        $this->assertSame([], $this->pageEvents($html), 'paid and eligible, but the browser switch is OFF: no descriptor, so no plugin push and no Meta tag');
+        $this->assertStringNotContainsString('"event_name":"Purchase"', $html);
+
+        $this->assertStringContainsString('Not armed', $this->arm($order), 'manual arming cannot bypass the switch');
+
+        $payload = TrackingPayload::query()->where('order_id', $order->id)->first();
+        $this->assertNull($payload->browser_purchase_at, 'no browser claim');
+        $this->assertNull($payload->browser_purchase_armed_at, 'not armed');
+        $this->assertNotNull($payload->meta_purchase_claimed_at, 'the server Meta claim is its own');
+        $this->assertNotNull($payload->ga4_purchase_claimed_at, 'the server GA4 claim is its own');
+        $this->assertFalse(app(PurchaseClaims::class)->browserClaimed($order));
+
+        // a further trigger changes nothing: the server sends once, and still no browser claim appears
+        app(PurchaseSender::class)->send($order->refresh(), PurchaseSender::TRIGGER_RETRY);
+        $this->assertSame(1, $this->httpCalls('graph.facebook.com'));
+        $this->assertSame(1, $this->httpCalls('google-analytics.com'));
+        $this->assertNull(TrackingPayload::query()->where('order_id', $order->id)->value('browser_purchase_at'));
+    }
+
+    public function testTurningBrowserPurchaseOnAfterItWasOffGivesTheOneBrowserPurchaseOnce(): void
+    {
+        $this->configure(['disable_browser_purchase' => true]);
+        $order = $this->order('completed');
+
+        $this->assertSame([], $this->pageEvents($this->success($order)));
+        $this->assertFalse(app(PurchaseClaims::class)->browserClaimed($order), 'the OFF render did not use the claim up');
+
+        $this->configure(['disable_browser_purchase' => false]);
+        $events = $this->pageEvents($this->success($order));
+
+        $this->assertSame(['Purchase'], array_column($events, 'event_name'));
+        $this->assertSame($order->code, $events[0]['event_id']);
+        $this->assertTrue(app(PurchaseClaims::class)->browserClaimed($order));
+        $this->assertSame([], $this->pageEvents($this->success($order)), 'reload');
+    }
+
+    public function testTheSettingsPageSavesThePositiveBrowserPurchaseSwitchAsTheStoredInverse(): void
+    {
+        $class = \BotbleServerSideTracking\Plugin\Support\TrackingSettings::class;
+        $settings = app($class);
+
+        $settings->save(['browser_purchase' => '1']);
+        $this->assertFalse($settings->bool('disable_browser_purchase'), 'Browser Purchase ON = the stored disable flag is false');
+        $this->assertTrue($settings->forForm()['browser_purchase']);
+
+        $settings->save([]);
+        $this->assertTrue($settings->bool('disable_browser_purchase'), 'Browser Purchase OFF (unchecked, absent) = the stored disable flag is true');
+        $this->assertFalse($settings->forForm()['browser_purchase']);
+
+        $this->assertTrue($class::DEFAULTS['disable_browser_purchase'], 'a fresh install has Browser Purchase OFF');
+        $this->assertArrayNotHasKey('browser_purchase', $class::DEFAULTS, 'the positive switch is a view of the stored setting, not a second setting');
+    }
+
     public function testServerManualOnlyBlocksAutomaticSendsAndStillAllowsARetryOfAPaidOrderOnly(): void
     {
         $paid = $this->order('completed');
@@ -259,7 +360,7 @@ class PurchaseProtectionTest extends BaseTestCase
 
         $this->assertSame(['Purchase'], array_column($events, 'event_name'));
         $this->assertSame($order->code, $events[0]['event_id']);
-        $this->assertTrue($events[0]['push_datalayer'], 'no core push in a new session: the plugin\'s script pushes it');
+        $this->assertArrayNotHasKey('push_datalayer', $events[0], 'the plugin\'s script is the only id-bearing pusher, in every session');
         $this->assertSame([], $this->pageEvents($this->success($order)), 'and only once');
     }
 
@@ -349,23 +450,26 @@ class PurchaseProtectionTest extends BaseTestCase
         $this->assertFalse(app(PurchaseClaims::class)->browserClaimed($order));
     }
 
-    public function testCorePushAndThePluginsOwnPushAreMutuallyExclusive(): void
+    public function testCoresInlinePurchasePushNeverCarriesTheIdSoOnlyTheGuardedScriptPushCanRepeatNothing(): void
     {
         $order = $this->order('completed');
 
-        // core pushes `purchase` in the session that placed the order: the id rides on core's push, the script stays silent
+        // core pushes `purchase` inline in the session that placed the order; a history restore would re-run it, so the id never rides on it
         $this->visit('/');
         $pageEvents = app(PageEvents::class);
         $data = $pageEvents->enrichDataLayer(['transaction_id' => $order->code, 'value' => 1, 'items' => []], 'purchase');
 
-        $this->assertSame($order->code, $data['event_id']);
-        $descriptor = (new \ReflectionMethod($pageEvents, 'events'))->invoke($pageEvents)['Purchase'];
-        $this->assertFalse($descriptor['datalayer'], 'core\'s push carries it: the script must not push a second id-bearing purchase');
+        $this->assertSame('', $data['event_id'], 'core\'s push carries blank Meta keys, never the id');
+        $this->assertSame('', $data['content_ids']);
+        $this->assertSame($order->code, $data['transaction_id'], 'GA4\'s own keys are untouched');
 
-        // a revisit has no core push: the script pushes it, once
+        $descriptor = (new \ReflectionMethod($pageEvents, 'events'))->invoke($pageEvents)['Purchase'];
+        $this->assertSame($order->code, $descriptor['event_id'], 'the descriptor for the script exists, and only the script pushes the id');
+
+        // the same for a session without a core push: exactly one descriptor, handed to the script
         $other = $this->order('completed');
         $events = $this->pageEvents($this->success($other));
-        $this->assertTrue($events[0]['push_datalayer']);
+        $this->assertSame([$other->code], array_column($events, 'event_id'));
     }
 
     /* ================================================================================== duplicates: server */
@@ -519,10 +623,13 @@ class PurchaseProtectionTest extends BaseTestCase
         $view = (string) file_get_contents(dirname(__DIR__, 2) . '/resources/views/settings/index.blade.php');
 
         foreach (array_keys($defaults) as $key) {
-            if (str_starts_with($key, 'browser_purchase_') || str_starts_with($key, 'purchase_') || $key === 'disable_browser_purchase') {
+            if (str_starts_with($key, 'browser_purchase_') || str_starts_with($key, 'purchase_')) {
                 $this->assertStringContainsString("['{$key}',", $view, "{$key} is rendered on the settings page (an unrendered checkbox would be saved as OFF)");
             }
         }
+
+        $this->assertSame(1, substr_count($view, "['browser_purchase',"), 'the master switch is rendered once, as the positive Browser Purchase switch');
+        $this->assertStringNotContainsString("['disable_browser_purchase',", $view, 'the inverted control is gone: no duplicate master switch');
     }
 
     /* ==================================================================================== helpers */

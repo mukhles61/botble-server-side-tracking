@@ -39,7 +39,7 @@ lists parents unless your feed exports variations).
   guard); a changed cart is a new initiation. The thank-you page is never an initiation.
 * Purchase is handed to the browser only when Purchase Protection approves the order (payment confirmed, see the Purchase Protection
   section) and at most once per order, ever (a database claim), so reloading the thank-you page repeats nothing. It is **off by default**
-  (*Server-only Purchase* stays ON): an install only starts sending a browser Purchase when an administrator turns that setting OFF.
+  (*Browser Purchase* stays OFF): an install only starts sending a browser Purchase when an administrator turns that switch ON.
   Stores that already saved the settings page hold an explicit `1`, so the switch must be changed by hand.
 * `_fbp` / `_fbc` / `_ga` are excluded from Laravel's cookie encryption (they are written in the clear by Meta / Google
   JavaScript, and were previously dropped, so no server event carried them). The storefront script also posts the values it read,
@@ -96,7 +96,7 @@ Verified against the real `fbevents.js` v2.9.403 source (see `tests/js/pixel-his
      an un-paired `PageView`). Or clear the Pixel ID under Ecommerce > Settings > Marketing. Leave it OFF for stores whose only
      browser Pixel is the native one.
    * *Let plugin manage Meta Pixel events* -> OFF, and *Inject Meta Pixel base script* -> OFF (GTM owns the browser Pixel).
-   * *Server-only Purchase* -> OFF to enable the browser Purchase that pairs with the server one (leave ON to keep Purchase
+   * *Browser Purchase* -> ON to enable the browser Purchase that pairs with the server one (leave OFF to keep Purchase
      server-only). It is under *Browser Purchase Protection*; the browser Purchase is only ever sent for an order whose payment is
      confirmed.
 4. Verify in Meta Events Manager > Test Events: each event should show one Browser and one Server row with the same Event ID
@@ -173,7 +173,7 @@ retry and the browser Purchase on the order-success page all ask it, so browser 
 on payment. Steps, in order:
 
 1. plugin enabled and license active (both channels);
-2. browser only: the master switch *Server-only Purchase* (`disable_browser_purchase`) must be OFF;
+2. browser only: the master switch *Browser Purchase* must be ON (stored as `disable_browser_purchase`, which is the inverse: OFF = disabled);
 3. **denied states** -- payment failed / canceled / refunded / refunding / fraud, order canceled / returned -- never send automatically;
 4. **free order** (final amount 0): there is no payment to confirm, so the channel's *Track free orders* switch alone decides. It is the one
    explicit exception to the payment rule; with it OFF a free order sends nothing on that channel, whatever its payment record says;
@@ -186,7 +186,7 @@ on payment. Steps, in order:
 
 | | Server (Meta + GA4) | Browser (Meta, through GTM) |
 |---|---|---|
-| Master switch | -- | `disable_browser_purchase` (ON = no browser Purchase) |
+| Master switch | -- | *Browser Purchase* ON/OFF (stored as `disable_browser_purchase` = the inverse; OFF = no browser Purchase, no browser claim) |
 | Payment completed | `purchase_on_payment_completed` | `browser_purchase_on_payment_completed` |
 | Order processing | `purchase_on_order_processing` | `browser_purchase_on_order_processing` |
 | Order completed | `purchase_on_order_completed` | `browser_purchase_on_order_completed` |
@@ -194,7 +194,7 @@ on payment. Steps, in order:
 | Free orders | `purchase_track_free_orders` | `browser_purchase_track_free_orders` |
 | Prevent duplicates | always on, per platform | always on, one browser Purchase per order |
 
-Defaults: payment completed ON for both channels, everything else OFF. Stores that already run the browser Purchase (Server-only OFF) get the
+Defaults: payment completed ON for both channels, everything else OFF. Stores that already run the browser Purchase (Browser Purchase ON) get the
 payment-completed default automatically: a pending COD order no longer sends a browser Purchase.
 
 ### What happens in each case
@@ -216,9 +216,14 @@ payment-completed default automatically: a pending COD order no longer sends a b
 ### One Purchase, two copies
 
 For one logical purchase the browser and the server use the **same event id, the order code**, and the same `custom_data` (one function builds
-both), so Meta deduplicates the pair. GA4's `transaction_id` is the same order code. The browser copy is pushed into the dataLayer either by
-core (in the session that placed the order: `enrichDataLayer` adds the id) or, when core did not push it (a revisit has no `tracked_start_checkout`
-session flag), by the storefront script itself (`push_datalayer` in the page descriptor). The two are mutually exclusive: never both.
+both), so Meta deduplicates the pair. GA4's `transaction_id` is the same order code. The id-bearing browser copy is pushed into the dataLayer by the storefront script
+ONLY (from the page descriptor); core's own `purchase` push (rendered in the session that placed the order) carries blank Meta keys, because it is
+inline HTML that a Back / Forward history restore would run again.
+
+**Once per order per tab.** The database claim (`browser_purchase_at`) decides what a *server response* may carry, but it cannot reach HTML the
+browser already holds: Back / Forward can restore an earlier same-URL page from the browser cache with the descriptor still inlined. The script
+therefore sets a `sessionStorage` key `botble_sst_purchase_<order code>` BEFORE it emits (dataLayer push or `fbq`), and a page that finds the key
+emits nothing. Storage that is unavailable fails open (the first Purchase is never suppressed). Meta deduplication is not relied on for this.
 
 An order that is not approved gets a **blank** Purchase, never an omitted one (the Meta keys are set to `''`): GTM keeps a key until it is
 overwritten, so an omitted `event_id` would be read back as the PageView's. That is the phantom-Purchase bug fixed in 6a05313, and it stays

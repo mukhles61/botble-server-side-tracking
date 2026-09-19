@@ -47,7 +47,8 @@ class TrackingSettings
         'purchase_manual_only' => false,
         'purchase_track_free_orders' => false,
 
-        // Purchase Protection -- browser (same mandatory payment rule, separate switches). disable_browser_purchase is the master switch.
+        // Purchase Protection -- browser (same mandatory payment rule, separate switches). disable_browser_purchase is the master switch
+        // (stored inverted for compatibility; the settings page shows it as the positive "Browser Purchase" ON/OFF switch).
         'disable_browser_purchase' => true,
         'browser_purchase_on_payment_completed' => true,
         'browser_purchase_on_order_processing' => false,
@@ -87,6 +88,15 @@ class TrackingSettings
     }
 
     /**
+     * The values the settings page shows: everything stored, plus the positive "Browser Purchase" switch (the inverse of the stored
+     * disable_browser_purchase flag).
+     */
+    public function forForm(): array
+    {
+        return $this->all() + ['browser_purchase' => ! $this->bool('disable_browser_purchase')];
+    }
+
+    /**
      * Get single setting
      */
     public function get(string $key, mixed $default = null): mixed
@@ -112,6 +122,12 @@ class TrackingSettings
         $data = [];
 
         foreach (self::DEFAULTS as $key => $default) {
+            if ($key === 'disable_browser_purchase') {
+                // the form posts the positive "Browser Purchase" switch: checked (present) = allowed = the stored disable flag is false
+                $data[self::PREFIX . $key] = ! array_key_exists('browser_purchase', $input);
+                continue;
+            }
+
             if (is_bool($default)) {
                 $data[self::PREFIX . $key] = array_key_exists($key, $input);
                 continue;

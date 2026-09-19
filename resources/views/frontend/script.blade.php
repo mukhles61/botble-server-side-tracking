@@ -15,8 +15,10 @@
       ViewContent,          minted by PageEvents (PHP) and handed to this script in pageEvents; core's own view_item /
       InitiateCheckout,     begin_checkout / purchase dataLayer events carry the same id.
       Purchase              A Purchase descriptor exists ONLY when Purchase Protection approved it (payment confirmed...) and its
-                            one-per-order claim was taken. Core pushes `purchase` only in the session that placed the order, so when
-                            core's push did not carry the id (push_datalayer) this script pushes it, once -- never both.
+                            one-per-order claim was taken. This script is the only place the id-bearing `purchase` is pushed (core's own
+                            push carries blank Meta keys). The database claim cannot stop HTML that was already delivered from running
+                            again (Back / Forward restore it from the browser cache, descriptor inlined), so the script also keeps
+                            a once-per-order guard in sessionStorage: it is set BEFORE the emit, and a page that finds it emits nothing.
 
     GTM keeps every dataLayer key until something overwrites it, so an event_id left behind by one event would satisfy the
     "event_id is not empty" trigger of a LATER push that carries none (Botble's google-ads-conversion partial pushes a second,
@@ -41,6 +43,7 @@
     var storeCurrency = @json($currency);
     var pageEvents = @json($pageEvents);
     var pendingKey = 'botble_sst_pending_add_to_cart';
+    var purchaseKeyPrefix = 'botble_sst_purchase_';
     var metaFieldKeys = ['event_id', 'content_ids', 'contents', 'content_type', 'content_name', 'num_items', 'meta_value', 'order_id'];
     var pendingMaxAge = 600000;
     var metaCookieMaxWait = 1500;
@@ -290,6 +293,18 @@
         list.filter(isFreshBuyNow).forEach(trackBuyNow);
     }
 
+    function purchaseAlreadyEmitted(eventId) {
+        var key = purchaseKeyPrefix + eventId;
+
+        try {
+            if (sessionStorage.getItem(key)) return true;
+
+            sessionStorage.setItem(key, '1');
+        } catch (error) {}
+
+        return false;
+    }
+
     function pushPurchase(pageEvent) {
         var data = pageEvent.custom_data || {};
 
@@ -340,9 +355,13 @@
         }
 
         pageEvents.forEach(function (pageEvent) {
+            var purchase = pageEvent.event_name === 'Purchase';
+
+            if (purchase && purchaseAlreadyEmitted(pageEvent.event_id)) return;
+
             emit(pageEvent.event_name, pageEvent.event_id, pageEvent.custom_data, undefined, pageEvent.server_copy);
 
-            if (pageEvent.event_name === 'Purchase' && pageEvent.push_datalayer && !manageMeta) {
+            if (purchase && !manageMeta) {
                 pushPurchase(pageEvent);
             }
         });

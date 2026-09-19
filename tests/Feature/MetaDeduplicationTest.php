@@ -196,18 +196,20 @@ class MetaDeduplicationTest extends BaseTestCase
         $sender = app(PayloadBuilder::class)->fromOrder($order);
 
         $data = $this->purchasePush($order);
+        $browser = $this->purchaseDescriptor($order);
 
         $this->assertSame((string) $order->code, $sender['meta']['event_id'], 'server event_id is the order code');
-        $this->assertSame($sender['meta']['event_id'], $data['event_id'], 'browser eventID === server event_id');
+        $this->assertSame($sender['meta']['event_id'], $browser['event_id'], 'browser eventID === server event_id');
         $this->assertSame($order->code, $data['transaction_id'], 'transaction_id is the same order code');
         $this->assertSame($sender['ga4']['events'][0]['params']['transaction_id'], $data['transaction_id']);
-        $this->assertSame((float) $sender['meta']['custom_data']['value'], (float) $data['meta_value'], 'browser and server Purchase value are identical');
-        $this->assertSame($sender['meta']['custom_data']['currency'], $data['currency']);
-        $this->assertSame($sender['meta']['custom_data']['content_ids'], $data['content_ids']);
-        $this->assertSame(json_decode(json_encode($sender['meta']['custom_data']['contents']), true), $data['contents'], 'contents identical after the JSON round trip the browser sees');
-        $this->assertSame($sender['meta']['custom_data']['order_id'], $data['order_id']);
-        $this->assertSame(round((float) $order->amount, 2), (float) $data['meta_value'], 'value is the order amount the customer is charged');
+        $this->assertSame((float) $sender['meta']['custom_data']['value'], (float) $browser['custom_data']['value'], 'browser and server Purchase value are identical');
+        $this->assertSame($sender['meta']['custom_data']['currency'], $browser['custom_data']['currency']);
+        $this->assertSame($sender['meta']['custom_data']['content_ids'], $browser['custom_data']['content_ids']);
+        $this->assertSame(json_decode(json_encode($sender['meta']['custom_data']['contents']), true), json_decode(json_encode($browser['custom_data']['contents']), true), 'contents identical after the JSON round trip the browser sees');
+        $this->assertSame($sender['meta']['custom_data']['order_id'], $browser['custom_data']['order_id']);
+        $this->assertSame(round((float) $order->amount, 2), (float) $browser['custom_data']['value'], 'value is the order amount the customer is charged');
         $this->assertSame((float) $order->sub_total, (float) $data['value'], 'the GA4-facing value key is left exactly as core built it');
+        $this->assertBlankMetaFields($data, 'core push is inline HTML a history restore would replay: the id rides on the storefront script push only');
     }
 
     public function testPurchaseIsHandedToTheBrowserExactlyOncePerOrder(): void
@@ -541,6 +543,20 @@ class MetaDeduplicationTest extends BaseTestCase
         $this->resetBrowserClaim($order);
 
         return $push;
+    }
+
+    /** what the storefront script is handed for this order's Purchase (the descriptor the plugin recorded while core's push rendered) */
+    protected function purchaseDescriptor(Order $order): array
+    {
+        $this->resetBrowserClaim($order);
+        $this->renderPurchasePush($order);
+
+        $pageEvents = app(PageEvents::class);
+        $descriptor = (new \ReflectionMethod($pageEvents, 'events'))->invoke($pageEvents)['Purchase'];
+
+        $this->resetBrowserClaim($order);
+
+        return $descriptor;
     }
 
     /** one render of core's purchase dataLayer push -- does NOT reset the once-per-order cache */

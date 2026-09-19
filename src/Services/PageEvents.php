@@ -145,13 +145,17 @@ class PageEvents
             return;
         }
 
-        $this->remember('Purchase', $code, $this->builder->purchaseCustomData($order), false, ['datalayer' => true]);
+        $this->remember('Purchase', $code, $this->builder->purchaseCustomData($order), false);
     }
 
     /**
      * Filter `ecommerce.google_tag_manager.push_event`: add the canonical id and the Meta payload to the
      * dataLayer event core is about to render. Only ADDS keys -- items[], value and every other key that GA4
      * reads are left exactly as core built them.
+     *
+     * The one exception is Purchase: core's push is inline HTML, so a history restore that re-runs cached HTML would repeat it and nothing
+     * on the page could stop that. The Purchase id therefore never rides on core's push (its Meta keys are blank); the storefront script
+     * pushes the id-bearing purchase itself, once per order per tab (see script.blade.php), from the descriptor recorded here.
      */
     public function enrichDataLayer(array $data, string $event): array
     {
@@ -173,7 +177,7 @@ class PageEvents
 
         $descriptor = $this->events()[$name] ?? null;
 
-        if (! $descriptor || ! $descriptor['event_id']) {
+        if ($name === 'Purchase' || ! $descriptor || ! $descriptor['event_id']) {
             return $data + array_fill_keys(self::META_KEYS, '');
         }
 
@@ -184,12 +188,6 @@ class PageEvents
             if (array_key_exists($key, $descriptor['custom_data'])) {
                 $data[$key] = $descriptor['custom_data'][$key];
             }
-        }
-
-        if ($name === 'Purchase') {
-            // core's own push now carries the id: the storefront script must not push a second id-bearing purchase (the GTM Purchase tag
-            // would fire twice). Without a core push (a customer revisiting in a new session has none) the script pushes it itself.
-            $this->remember('Purchase', $descriptor['event_id'], $descriptor['custom_data'], $descriptor['server_copy'], ['datalayer' => false]);
         }
 
         return $data;
@@ -221,15 +219,15 @@ class PageEvents
 
         return collect($this->events())
             ->filter(fn (array $descriptor) => (bool) $descriptor['event_id'])
-            ->map(fn (array $descriptor, string $name) => ['event_name' => $name] + collect($descriptor)->except('datalayer')->all() + ($name === 'Purchase' ? ['push_datalayer' => (bool) ($descriptor['datalayer'] ?? true)] : []))
+            ->map(fn (array $descriptor, string $name) => ['event_name' => $name] + $descriptor)
             ->values()
             ->all();
     }
 
-    protected function remember(string $name, ?string $eventId, array $customData, bool $serverCopy, array $extra = []): void
+    protected function remember(string $name, ?string $eventId, array $customData, bool $serverCopy): void
     {
         $events = $this->events();
-        $events[$name] = ['event_id' => $eventId, 'custom_data' => $customData, 'server_copy' => $serverCopy] + $extra;
+        $events[$name] = ['event_id' => $eventId, 'custom_data' => $customData, 'server_copy' => $serverCopy];
 
         request()->attributes->set(self::ATTRIBUTE, $events);
     }

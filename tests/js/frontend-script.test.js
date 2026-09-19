@@ -96,16 +96,29 @@ const READY = { cookies: { _fbp: 'fb.1.1700000000000.111', _fbc: 'fb.1.170000000
     t('PU2 manageMeta on: one fbq Purchase with eventID === the order code, value and contents as the server', fb.length === 1 && fb[0][3].eventID === '#100015' && fb[0][2].value === 690 && fb[0][2].order_id === '#100015', fb);
     t('PU3 no descriptor (reload of the thank-you page): no Purchase anywhere', load(ON, [], Object.assign({ fbq: true }, READY)).fbqCalls.filter((c) => c[1] === 'Purchase').length === 0);
 
-    /* the plugin's own `purchase` push: only when core's push did not already carry the approved id (a revisit has no core push) */
+    /* the plugin's own `purchase` push: the only id-bearing one (core's push carries blank Meta keys), once per order per tab */
     const metaKeys = ['event_id', 'content_ids', 'contents', 'content_type', 'content_name', 'num_items', 'meta_value', 'order_id'];
-    const owned = load(OFF, [Object.assign(descriptor('Purchase', '#100015', purchase, false), { push_datalayer: true })], READY);
+    const owned = load(OFF, [descriptor('Purchase', '#100015', purchase, false)], READY);
     const ownedPush = dl(owned, 'purchase');
     const at = owned.pushes.findIndex((p) => p.event === 'purchase');
     t('PU4 no core push (push_datalayer): the script pushes ONE purchase with the order code as event_id, and the value / contents / order id the Meta tag reads', ownedPush.length === 1 && ownedPush[0].event_id === '#100015' && ownedPush[0].order_id === '#100015' && ownedPush[0].transaction_id === '#100015' && ownedPush[0].meta_value === 690 && ownedPush[0].currency === 'BDT' && JSON.stringify(ownedPush[0].contents) === JSON.stringify(purchase.contents) && JSON.stringify(ownedPush[0].content_ids) === JSON.stringify(['5']), ownedPush);
     const releaseAfter = owned.pushes[at + 1];
     t('PU5 the purchase push is followed at once by a release (no event key, every Meta key blank), so its id can be read by that push only', !!releaseAfter && releaseAfter.event === undefined && metaKeys.every((key) => releaseAfter[key] === ''), releaseAfter);
-    t('PU6 core already carried the id (push_datalayer false): the script pushes NO second id-bearing purchase', dl(load(OFF, [Object.assign(descriptor('Purchase', '#100015', purchase, false), { push_datalayer: false })], READY), 'purchase').length === 0);
-    const managed = load(ON, [Object.assign(descriptor('Purchase', '#100015', purchase, false), { push_datalayer: true })], Object.assign({ fbq: true }, READY));
+    const tab = new Map();
+    const first = load(OFF, [descriptor('Purchase', '#100015', purchase, false)], Object.assign({ storage: tab }, READY));
+    const replay = load(OFF, [descriptor('Purchase', '#100015', purchase, false)], Object.assign({ storage: tab }, READY));
+    t('PU6 a history restore re-runs the cached page (same tab, descriptor still inlined): the first run pushes ONE id-bearing purchase, the replay pushes none', dl(first, 'purchase').length === 1 && dl(replay, 'purchase').length === 0 && dl(replay, 'purchase').every((p) => !p.event_id), { first: dl(first, 'purchase').length, replay: dl(replay, 'purchase').length });
+    const replays = [1, 2, 3].map(() => load(OFF, [descriptor('Purchase', '#100015', purchase, false)], Object.assign({ storage: tab }, READY)));
+    t('PU6b reload, back, forward and a repeated visit in the same tab: still zero, and the replayed page still sends its own PageView', replays.every((r) => dl(r, 'purchase').length === 0 && dl(r, 'page_view').length === 1));
+    const otherOrder = load(OFF, [descriptor('Purchase', '#100016', purchase, false)], Object.assign({ storage: tab }, READY));
+    t('PU6c the guard is per order: another order in the same tab still gets its one Purchase', dl(otherOrder, 'purchase').length === 1 && dl(otherOrder, 'purchase')[0].event_id === '#100016');
+    const blocked = load(OFF, [descriptor('Purchase', '#100015', purchase, false)], Object.assign({ storage: { has() { throw new Error('denied'); }, get() { throw new Error('denied'); }, set() { throw new Error('denied'); }, delete() {} } }, READY));
+    t('PU6d storage unavailable (private mode): the guard fails open, the first Purchase is still emitted', dl(blocked, 'purchase').length === 1);
+    const tabOn = new Map();
+    const firstOn = load(ON, [descriptor('Purchase', '#100015', purchase, false)], Object.assign({ fbq: true, storage: tabOn }, READY));
+    const replayOn = load(ON, [descriptor('Purchase', '#100015', purchase, false)], Object.assign({ fbq: true, storage: tabOn }, READY));
+    t('PU6e manageMeta on: the fbq Purchase is emitted once, and a replay in the same tab calls fbq for no Purchase', firstOn.fbqCalls.filter((c) => c[1] === 'Purchase').length === 1 && replayOn.fbqCalls.filter((c) => c[1] === 'Purchase').length === 0);
+    const managed = load(ON, [descriptor('Purchase', '#100015', purchase, false)], Object.assign({ fbq: true }, READY));
     t('PU7 manageMeta on: the plugin fires fbq itself, once, and pushes no dataLayer purchase (no GTM tag to double it)', managed.fbqCalls.filter((c) => c[1] === 'Purchase').length === 1 && dl(managed, 'purchase').length === 0, managed.fbqCalls);
     t('PU8 no descriptor (payment pending, denied, already claimed): no purchase push at all, and only the page_view id is ever on the page', dl(load(OFF, [], READY), 'purchase').length === 0 && dl(load(OFF, [], READY), 'page_view').length === 1);
     t('PU9 the purchase push never reaches the browser endpoint (the server copy comes from the order observers)', ofType(owned, 'Purchase').length === 0);
