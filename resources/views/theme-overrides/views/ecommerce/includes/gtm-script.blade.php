@@ -27,13 +27,16 @@
         dispatches ecommerce.cart.added.
       - There is no pre-AJAX add_to_cart push: an event is only pushed once the server has
         confirmed the add (ecommerce.cart.added), so failed adds push nothing.
-      - When the SST frontend script has just recorded a Meta AddToCart for this click, the push
-        also carries event_id, content_ids and contents -- exactly the values SST sent to its
-        server copy. event_id lets a GTM Meta Pixel tag reuse it as the eventID so Meta can
-        de-duplicate. content_ids / contents are the Meta CATALOG identifier (numeric
-        ec_products.id, the feed's <g:id>) for the Meta tag to use. They are separate,
+      - Each confirmed add is handed to the SST frontend script (window.botbleSst.trackAddToCart),
+        which mints one event_id for it, sends the server copy with that id and returns it. The push
+        then also carries event_id, content_ids, contents, content_type and meta_value -- exactly
+        the values SST sent to its server copy. event_id lets a GTM Meta Pixel tag reuse it as the
+        eventID so Meta can de-duplicate. content_ids / contents are the Meta CATALOG identifier
+        (numeric ec_products.id, the feed's <g:id>) for the Meta tag to use. They are separate,
         additive keys: items[] (and its item_id, which core sets to SKU or id) is untouched,
-        so GA4 keeps receiving exactly what it did before.
+        so GA4 keeps receiving exactly what it did before. The id belongs to this response alone,
+        so two adds in quick succession can never share or overwrite one; an add the server rejected
+        never reaches this code, so it never produces an id or a server copy.
 --}}
 @php
     $gtmType = setting('google_tag_manager_type');
@@ -55,7 +58,6 @@
     var useGtag = {{ $gtmType === 'id' ? 'true' : 'false' }};
     var currency = @json(get_application_currency()->title);
     var trackedEvents = window.gtmTrackedEvents = window.gtmTrackedEvents || {};
-    var sstEventIdMaxAge = 10000;
 
     function isEventTracked(eventName, productId) {
         var key = eventName + '_' + (productId || 'global');
@@ -102,18 +104,6 @@
         });
 
         return formattedCategories;
-    }
-
-    function takeSstEvent(eventName) {
-        var sst = window.botbleSstEventIds && window.botbleSstEventIds[eventName];
-
-        if (!sst) {
-            return null;
-        }
-
-        delete window.botbleSstEventIds[eventName];
-
-        return (Date.now() - sst.at) < sstEventIdMaxAge ? sst : null;
     }
 
     function getProductDataFromElement($element) {
@@ -180,14 +170,11 @@
         };
 
         if (eventName === 'add_to_cart') {
-            var sst = takeSstEvent('AddToCart');
+            var sst = window.botbleSst ? window.botbleSst.trackAddToCart(detail.element, productData) : null;
 
             if (sst) {
-                payload.event_id = sst.id;
-
-                if (sst.content_ids && sst.content_ids.length) {
-                    payload.content_ids = sst.content_ids;
-                    payload.contents = sst.contents;
+                for (var sstKey in sst) {
+                    payload[sstKey] = sst[sstKey];
                 }
             }
         }

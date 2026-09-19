@@ -6,7 +6,7 @@ use BotbleServerSideTracking\Plugin\Support\TrackingSettings;
 
 class FrontendScriptRenderer
 {
-    public function __construct(protected TrackingSettings $settings)
+    public function __construct(protected TrackingSettings $settings, protected PageEvents $pageEvents)
     {
     }
 
@@ -23,6 +23,7 @@ class FrontendScriptRenderer
         $sendServerCopy = $this->settings->bool('browser_send_server_copy');
         $addEventId = $this->settings->bool('browser_add_event_id');
         $currency = (string) (get_application_currency()?->title ?? '');
+        $pageEvents = $this->pageEvents->forScript();
 
         return view('plugins/botble-server-side-tracking::frontend.script', compact(
             'pixelId',
@@ -31,7 +32,8 @@ class FrontendScriptRenderer
             'manageMeta',
             'sendServerCopy',
             'addEventId',
-            'currency'
+            'currency',
+            'pageEvents'
         ))->render();
     }
 }

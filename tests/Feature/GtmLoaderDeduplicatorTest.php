@@ -220,6 +220,15 @@ class GtmLoaderDeduplicatorTest extends BaseTestCase
         $this->assertSame('AB', $deduplicator->removeLoaderRepeatedByFooter('A' . $loader . 'B'));
     }
 
+    public function testLoaderCountingIsBasedOnTheRealLoaderNotOnALiteralWord(): void
+    {
+        $loader = ThemeSupport::renderGoogleTagManagerScript();
+
+        $this->assertSame(0, $this->loaders('<script>if (layer[0]["gtm.start"]) { run(); }</script>'), 'unrelated JavaScript mentioning gtm.start is not a loader');
+        $this->assertSame(1, $this->loaders('<head>' . $loader . '</head>'));
+        $this->assertSame(2, $this->loaders('<head>' . $loader . '</head><body>' . $loader . '</body>'), 'two real loaders are two');
+    }
+
     public function testNoSiteSpecificValueIsHardCoded(): void
     {
         $source = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Services/GtmLoaderDeduplicator.php');
@@ -297,9 +306,19 @@ class GtmLoaderDeduplicatorTest extends BaseTestCase
         $pixel->checkout([], 10.0);
     }
 
+    /**
+     * How many copies of the loader Botble renders for the current settings are on the page. It compares against the exact
+     * string ThemeSupport::renderGoogleTagManagerScript() returns -- the same string GtmLoaderDeduplicator removes -- so it
+     * counts real loaders, not a word that unrelated JavaScript on the page may also contain. Whitespace is ignored on both
+     * sides because the optimize package collapses it in the page output.
+     */
     protected function loaders(string $html): int
     {
-        return substr_count($html, 'gtm.start');
+        $loader = preg_replace('/\s+/', '', ThemeSupport::renderGoogleTagManagerScript());
+
+        $this->assertTrue($loader !== '', 'a loader must be configured for these tests to mean anything');
+
+        return substr_count(preg_replace('/\s+/', '', $html), $loader);
     }
 
     protected function debugWrappers(string $html): int

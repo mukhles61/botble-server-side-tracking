@@ -27,6 +27,8 @@ class BrowserEventController extends BaseController
             'event_id' => ['required', 'string', 'max:120'],
             'source_url' => ['nullable', 'string', 'max:500'],
             'custom_data' => ['nullable', 'array'],
+            'fbp' => ['nullable', 'string', 'max:120'],
+            'fbc' => ['nullable', 'string', 'max:255'],
         ]);
 
         $result = $service->handle($request);
