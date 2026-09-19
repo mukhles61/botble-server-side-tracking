@@ -5,21 +5,29 @@ namespace BotbleServerSideTracking\Plugin\Services;
 use BotbleServerSideTracking\Plugin\Support\TrackingSettings;
 
 /**
- * Stops Meta's own pixel from adding an extra, un-paired PageView every time a page calls history.pushState.
+ * Stops Meta's own pixel from adding an extra, un-paired PageView on history changes it makes up by itself.
  *
- * Why it matters: fbevents.js watches history.pushState and, by itself, sends a NEW PageView (with its own generated
- * event ID) on every call. Botble's storefront calls pushState without loading a page -- product swatches and options
- * (change-product-swatches.js, change-product-options.js) and listing filters (front-ecommerce.js) -- so one visit can
- * produce several browser PageViews. None of them carries this plugin's page_view event ID, so none can be paired with
- * the server copy and Meta counts each as an extra PageView.
+ * Two independent mechanisms of fbevents.js (signalsFBEventsSPANavigationUtil.setupSPANavigation) do it:
  *
- * The switch is Meta's documented `fbq.disablePushState = true`. It only works when it is set before the pixel
- * initialises (setting it afterwards is ignored -- verified against the live pixel), and the pixel is created later, by
- * Google Tag Manager or by another snippet. So this prints a tiny script at the very top of <head> that sets the flag on
- * the fbq function the moment anything assigns it, whoever creates it and whenever. It never creates fbq, never wraps
- * it, and never fires an event.
+ *   1. history.pushState / replaceState / popstate. fbevents.js sends a NEW PageView (with its own generated event ID) on
+ *      every call. Botble's storefront calls pushState without loading a page -- product swatches and options
+ *      (change-product-swatches.js, change-product-options.js) and listing filters (front-ecommerce.js) -- so one visit can
+ *      produce several browser PageViews. The switch is Meta's documented `fbq.disablePushState = true`. It only works
+ *      when it is set before the pixel initialises (setting it afterwards is ignored -- verified against the live
+ *      pixel), and the pixel is created later, by Google Tag Manager or by another snippet. So this prints a tiny script
+ *      at the very top of <head> that sets the flag on the fbq function the moment anything assigns it, whoever creates it
+ *      and whenever. It never creates fbq and never wraps it.
  *
- * Real page loads are unaffected: the load PageView is a normal fbq('track', 'PageView') call, not a history change.
+ *   2. bfcache restore. The same module registers `window.addEventListener('pageshow', e => e.persisted && automaticPageView
+ *      .trigger())` OUTSIDE the disablePushState check, so pressing Back / Forward to a page the browser restored from its
+ *      back/forward cache sends another PageView (event_id `ob3_plugin-set_...`). The restored page is the very page that
+ *      already sent its PageView and its server copy: no script of this plugin runs again, so nothing pairs with it. There is
+ *      no Meta switch for this, so the snippet wraps ONLY that one listener as it is registered (recognised by the
+ *      `automaticPageView` call it makes) and makes it ignore persisted restores. Every other pageshow listener, every other
+ *      event and every fbq call is left exactly as it was; if Meta renames the listener the snippet simply stops matching
+ *      (the extra PageView returns, nothing breaks).
+ *
+ * Neither touches a real page load: the load PageView is a normal fbq('track', 'PageView') call.
  */
 class MetaPixelHistoryGuard
 {
@@ -64,6 +72,18 @@ class MetaPixelHistoryGuard
             . ' Object.defineProperty(window, "fbq", { configurable: true, enumerable: true,'
             . ' get: function () { return pixel; },'
             . ' set: function (value) { pixel = value; guard(value); } });'
+            . ' } catch (error) {}'
+            . ' try {'
+            . ' var listen = window.addEventListener;'
+            . ' if (typeof listen === "function") {'
+            . ' window.addEventListener = function (type, listener) {'
+            . ' var args = Array.prototype.slice.call(arguments);'
+            . ' if (type === "pageshow" && typeof listener === "function" && Function.prototype.toString.call(listener).indexOf("automaticPageView") !== -1) {'
+            . ' args[1] = function (event) { if (event && event.persisted) { return; } return listener.apply(this, arguments); };'
+            . ' }'
+            . ' return listen.apply(this, args);'
+            . ' };'
+            . ' }'
             . ' } catch (error) {}'
             . ' })();</script>';
     }

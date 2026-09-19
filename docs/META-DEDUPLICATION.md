@@ -62,6 +62,23 @@ with the server copy (and Meta counted it as an extra PageView). The load of a p
 the pixel has started is ignored (verified against the live pixel). It never creates, wraps or replaces `fbq` and fires nothing.
 Setting: *Prevent extra Meta PageViews on URL changes* (on by default; it needs the plugin and its Meta side enabled).
 
+### Back / Forward (bfcache restore) -- a second, separate Meta mechanism
+
+`fbq.disablePushState` is not the only automatic PageView. In `fbevents.js` (`signalsFBEventsSPANavigationUtil.setupSPANavigation`) the
+`pushState` / `replaceState` / `popstate` handlers sit inside the `disablePushState` check, but a second handler does not:
+
+```js
+window.addEventListener('pageshow', function (e) { e.persisted && (t.automaticPageView.trigger(), t.onPageChange()); });
+```
+
+`e.persisted` is true when Back / Forward shows a page restored from the browser's back/forward cache. Meta then sends a PageView with a
+generated id (`eid=ob3_plugin-set_<hash>`). Observed on the live shop: two Back presses to a thank-you page = two extra browser-only PageViews.
+A restored page runs none of this plugin's script, so no `page_view` is pushed and no server copy is sent: nothing could ever pair with it.
+Meta has no switch for it. The same head script therefore wraps that one listener as it is registered (recognised by the
+`automaticPageView` call in its source) so it ignores `persisted` restores; every other `pageshow` listener, every other event and every `fbq`
+call is untouched. It fails open: if Meta renames the listener the snippet stops matching and the extra PageView comes back, nothing breaks.
+Verified against the real `fbevents.js` v2.9.403 source (see `tests/js/pixel-history-guard.test.js`, which runs the verbatim minified listener).
+
 ## Owner-side setup (in this order)
 
 1. **Deploy the plugin first.** It only *adds* dataLayer keys and events; nothing changes for GTM until you publish.
@@ -134,7 +151,7 @@ stubbed, outbound requests blocked by CSP).
 
 | Event | Canonical `event_id` | Browser | Server | Replay by reload / back-forward | `history.pushState` |
 |---|---|---|---|---|---|
-| PageView | storefront script, `sst_PageView_<ms>_<rand>`, per page load | `page_view` -> GTM `SST Meta - PageView` | beacon -> CAPI, same id | a real reload is a real new page view (new id, one pair); bfcache restore runs nothing | Meta's auto history PageView is disabled by `MetaPixelHistoryGuard`; the script only boots on load |
+| PageView | storefront script, `sst_PageView_<ms>_<rand>`, per page load | `page_view` -> GTM `SST Meta - PageView` | beacon -> CAPI, same id | a real reload is a real new page view (new id, one pair); a bfcache restore runs none of this plugin's script (Meta's own restore PageView is stopped by the guard) | Meta's auto history PageView is disabled by `MetaPixelHistoryGuard`; the script only boots on load |
 | ViewContent | PHP `PageEvents`, `sst_ViewContent_...`, product detail render only | core `view_item` + id -> `SST Meta - ViewContent` | beacon -> CAPI, same id | a real reload is a real new view; a repeat push without an id fires nothing | none |
 | AddToCart | storefront script, one per confirmed add | `add_to_cart` + id -> the existing Meta AddToCart tag | beacon -> CAPI, same id | a queued Buy Now is consumed once (sessionStorage), never replayed | none |
 | InitiateCheckout | PHP `PageEvents`, once per cart signature per checkout token | core `begin_checkout` + id -> `SST Meta - InitiateCheckout` | beacon -> CAPI, same id | session guard: same cart = no second event | none |
@@ -146,8 +163,70 @@ browser-event endpoint for the four page events, the order observers for Purchas
 
 ## GA4
 
-Unchanged. Browser GA4 stays GTM-owned. Server GA4 sends only Purchase. The `ga4_send_non_purchase_server_events` setting is not
-read by any code: it is declared and shown in the settings page but never sends anything.
+Browser GA4 stays **GTM-owned**: the plugin never fires GA4 from the browser. Core already pushes complete GA4 ecommerce events into the
+dataLayer (`view_item`, `begin_checkout`, `purchase`: `currency`, `value`, `items[]` with `item_id` / `price` / `quantity`), and the plugin
+only *adds* the Meta keys to them (`tests/Feature/Ga4CheckoutContractTest.php` proves every core key is byte-identical after enrichment). What
+was missing on the live shop is GA4 *tags* in the container: it had only the Google tag (automatic `page_view`) and one GA4 `add_to_cart` tag.
+
+### GA4 view_item and begin_checkout: `docs/gtm/ga4-ecommerce-container.json`
+
+An import fragment (Admin -> Import Container -> **Merge**), separate from the Meta fragment so the two never overwrite each other (distinct ids
+and names, proven by `tests/js/ga4-container.test.js`). It adds two GA4 event tags, two triggers and five variables:
+
+| Tag | Trigger | Fires |
+|---|---|---|
+| `SST GA4 - view_item` | Custom Event `view_item` | once per product page render (a reload is a new product view) |
+| `SST GA4 - begin_checkout` | Custom Event `begin_checkout` **and** `event_id` not empty | once per checkout initiation |
+
+After importing, set the constant variable **`SST GA4 - Measurement ID`** to your `G-...` id (it ships as a placeholder). The tags send
+`currency`, `value` and `items` exactly as the existing GA4 `add_to_cart` tag does. Do **not** add a GA4 `page_view` tag (the Google tag
+already sends it) and do **not** add a GA4 `purchase` tag (see below).
+
+**Why `begin_checkout` is gated on `event_id`.** Core's `PublicCheckoutController::getCheckout` pushes `begin_checkout` on *every* GET of the
+checkout page. It cannot be stopped without editing core, so the plugin does not try: it decides per cart whether a render is the first one
+(a session signature of the cart lines and total, per checkout token) and only that render carries an `event_id`; every repeat render carries
+`event_id = ''`, blank rather than omitted because GTM keeps a key until it is overwritten. The GA4 trigger requires a non-empty id, so a
+reload (or navigating away and back to the same checkout) sends nothing, while a changed cart is a new initiation and sends again. This is the
+same one-shot mechanism Meta's InitiateCheckout already uses, not a second flag.
+
+Limits, stated plainly: the gate depends on *Add eventID to browser events* (`browser_add_event_id`) being ON (the default); and an install
+that sends GA4 through a direct `gtag.js` (no GTM container) cannot be gated, because core's `render()` then also calls `gtag('event', ...)` for
+every push regardless of what the plugin puts in the data.
+
+### GA4 purchase: server-only, on purpose
+
+* **A. How it is produced.** `PurchaseSender::send()` (the single choke point for the observers, the instant-payment / free-order listeners and
+  the admin retry) builds the payload in `PayloadBuilder::fromOrder()` and posts it to the Measurement Protocol (`Ga4Client`), one `purchase` event
+  per order, when *Enable GA4* and *Send Purchase to GA4* are on.
+* **B. Browser vs server.** Server-only is the intended design and is documented since 1.0. The shipped GA4 fragment deliberately contains **no** purchase tag.
+* **C. Would a browser purchase tag duplicate it? Yes, twice over.** It would add a second GA4 purchase next to the Measurement Protocol one, and it
+  would fire on every reload: core's `google-ads-conversion` partial pushes `{ecommerce: null}` and then `{event: 'purchase', ecommerce: {transaction_id, value,
+  items...}}` on **every** `window` load of the thank-you page, with no once-per-order guard and no `event_id`. The plugin's Meta gate (one browser Purchase
+  per order) does not apply to a GA4 tag reading that push. GA4 removes some duplicate `transaction_id`s in reports, but that is not a guarantee this plugin
+  should depend on.
+* **D. `transaction_id`.** Already canonical: the order code, the same string as Meta's Purchase `event_id` (asserted in the tests).
+* **E. Reload.** The server send is idempotent per order (a stored payload marked `sent`, plus a successful-log check; repeats are logged as
+  duplicates and skipped). Nothing in the browser sends GA4 purchase.
+
+`ga4_send_non_purchase_server_events` is still read by no code (it is declared and shown on the settings page but sends nothing): no server GA4 for
+view_item / begin_checkout exists. Removing the checkbox is a user-visible settings change and is left for the owner to decide.
+
+### Known behaviours that are not this plugin's to change
+
+* **Meta InitiateCheckout / AddToCart order on Buy Now.** The browser order is AddToCart then InitiateCheckout: the queued Buy Now AddToCart is pushed when
+  the storefront script runs, ahead of core's footer `begin_checkout` push (asserted). The *ids* look inverted only because the InitiateCheckout id is
+  minted by PHP while the page renders and the replayed AddToCart id is minted later by the browser script: an id's timestamp is a name, not the time Meta
+  orders by. Server copies are separate beacons handled by parallel workers with `event_time` = the second the request was handled, so two events sent
+  together can share a second and reach the log in either order.
+* **A GA4 `value` that is not the cart total (core 3.11.10).** `GoogleTagManager::beginCheckout` builds a quantity map keyed by *product id*
+  (`Cart::content()->pluck('qty', 'id')`), assigns it to items that are one per cart *line*, and derives the event `value` from those items. A cart that
+  holds the same product on more than one line therefore reports `lines x price x quantity`. It showed once on the live shop as `value 5600 / items x8 twice`
+  for a cart the page itself rendered as one line of 8 (`2,800`; a reload showed `2,800`), which is what a cart that still held two lines of the product when
+  `products()` was built would produce (inferred from the code: the cart could not be inspected at that moment, and the live core, 3.11.10, is newer than the 3.11.8
+  used for local tests). The plugin's own numbers are unaffected by construction: the Meta
+  browser `meta_value` is the server copy's value, and both are built from the cart lines (asserted for a clean cart, a cart that already holds the product, and
+  two lines of the same product). Only the GA4-facing core `value` / `items` are affected, and only where a GA4 tag reads them. This is core behaviour: it is not
+  patched here and is not reproducible on a normal cart.
 
 ## Tests
 
@@ -155,5 +234,9 @@ read by any code: it is declared and shown in the settings page but never sends 
   payload, cookies, native pixel suppression and the GTM-tag cross-check.
 * `tests/Feature/FrontendScriptBehaviourTest.php` + `tests/js/frontend-script.test.js` -- the real storefront script in Node
   (needs `node`; skipped without it).
+* `tests/Feature/Ga4CheckoutContractTest.php` + `tests/js/ga4-container.test.js` -- what GA4 and Meta read from the product and checkout dataLayer, the
+  begin_checkout one-shot gate, GA4 purchase being server-only, the Buy Now order, and the cart-state invariants; the JS half replays the real pushes through
+  `docs/gtm/ga4-ecommerce-container.json` (a GTM emulator, like the test below).
+* `tests/js/pixel-history-guard.test.js` -- the head snippet in Node, including Meta's own bfcache `pageshow` listener copied verbatim from `fbevents.js`.
 * `tests/js/gtm-tags.test.js` -- executes the fragment's tag code against the plugin's real output. It **emulates** GTM's trigger
   evaluation; always Preview the container in GTM before publishing.
