@@ -55,6 +55,12 @@ const READY = { cookies: { _fbp: 'fb.1.1700000000000.111', _fbc: 'fb.1.170000000
     let ok = true; let bare;
     try { bare = load(OFF, [], Object.assign({ noDataLayer: true, noJquery: true }, READY)); } catch (error) { ok = false; }
     t('PV6 no jQuery and no dataLayer yet: no error, dataLayer created with the page_view', ok && Array.isArray(bare.sandbox.dataLayer) && bare.sandbox.dataLayer.some((p) => p.event === 'page_view'));
+
+    const metaKeys = ['event_id', 'content_ids', 'contents', 'content_type', 'content_name', 'num_items', 'meta_value', 'order_id'];
+    const index = e.pushes.findIndex((p) => p.event === 'page_view');
+    const release = e.pushes[index + 1];
+    t('PV7 the push right after page_view is a release: no `event` key (so it triggers nothing) and every Meta key blanked, so the PageView id cannot be read by a later push', !!release && release.event === undefined && metaKeys.every((key) => release[key] === '') && Object.keys(release).length === metaKeys.length, release);
+    t('PV8 exactly one release per page load, and it comes after the page_view push, never before it', e.pushes.filter((p) => p.event === undefined).length === 1 && index === 0 && e.pushes.length === 2, e.pushes);
 }
 
 /* --------------------------------------------------------------- ViewContent */
@@ -122,6 +128,17 @@ const READY = { cookies: { _fbp: 'fb.1.1700000000000.111', _fbc: 'fb.1.170000000
     const fb = on.fbqCalls.filter((c) => c[1] === 'AddToCart');
     t('A7 manageMeta on: exactly one fbq AddToCart, eventID === server event_id === dataLayer event_id', fb.length === 1 && fb[0][3].eventID === f.event_id && ofType(on, 'AddToCart')[0].event_id === f.event_id);
     t('A8 the plugin no longer keeps a shared single-slot id store', !('botbleSstEventIds' in e.sandbox));
+    const released = load(OFF, [], READY);
+    const pushedBefore = released.pushes.length;
+    released.track(button({ formId: 16 }), item('SKU', 1, 340));
+    t('A9 a normal add pushes nothing itself (the override does), then schedules exactly one release for after that push', released.pushes.length === pushedBefore);
+    released.advance(0);
+    const pushedAfter = released.pushes.slice(pushedBefore);
+    t('A10 the release blanks every Meta key and has no `event` key, so the AddToCart id cannot be read by a later push', pushedAfter.length === 1 && pushedAfter[0].event === undefined && ['event_id', 'content_ids', 'contents', 'content_type', 'content_name', 'num_items', 'meta_value', 'order_id'].every((key) => pushedAfter[0][key] === ""), pushedAfter);
+    const failedAdd = load(OFF, [], READY);
+    const failedBefore = failedAdd.pushes.length;
+    failedAdd.advance(5);
+    t('A11 no add, no release: a page with no confirmed add never gains an extra push', failedAdd.pushes.length === failedBefore);
 }
 
 /* --------------------------------------------------------------- Buy Now queue */
@@ -135,6 +152,8 @@ const READY = { cookies: { _fbp: 'fb.1.1700000000000.111', _fbc: 'fb.1.170000000
     const beacons = ofType(c, 'AddToCart');
     t('B2 next page: one add_to_cart push + one server AddToCart with the SAME event_id, correct value/qty/source', push.length === 1 && beacons.length === 1 && push[0].event_id === beacons[0].event_id && push[0].value === 650 && beacons[0].custom_data.value === 650 && beacons[0].source_url === 'https://shop.test/products/a' && push[0].content_ids[0] === '5' && push[0].meta_value === 650, { push, beacons });
     t('B3 the queue key is consumed; a reload / back / forward replays nothing', c.queue() === null && ofType(consume(e.storage), 'AddToCart').length === 0 && dl(consume(e.storage), 'add_to_cart').length === 0);
+    const order = c.pushes.map((p) => (p.event === undefined ? 'release' : p.event));
+    t('B3b Buy Now: add_to_cart, its release, then page_view and its release -- the AddToCart id is blanked before anything else on the page can read it', order.join() === 'add_to_cart,release,page_view,release', order);
     t('B4 order: the remembered AddToCart is sent before this page\'s own boot events', c.beacons[0].event_name === 'AddToCart' && c.beacons.findIndex((b) => b.event_name === 'PageView') > 0, c.beacons.map((b) => b.event_name));
 
     const three = load(OFF, [], { href: 'https://shop.test/products/a', cookies: READY.cookies });

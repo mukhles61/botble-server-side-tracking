@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fix: a second, wrong browser Purchase on the thank-you page.** GTM keeps every dataLayer key until it is overwritten, and a Data Layer Variable reads that merged state. The plugin's `page_view` push (DOMContentLoaded) therefore overwrote GTM's `event_id` with the PageView id, and Botble's `google-ads-conversion` partial then pushed a second, id-less `purchase` on window load: the `SST Meta - Purchase` trigger ("`event_id` is not empty") passed on the stale PageView id and the still-stored `content_ids`, so Meta received a second Purchase whose event ID was `sst_PageView_...`. The storefront script now blanks the Meta keys (`event_id`, `content_ids`, `contents`, `content_type`, `content_name`, `num_items`, `meta_value`, `order_id`) right after each push it makes, and the dataLayer pushes the plugin marks as repeats (reloaded thank-you page, repeated checkout) carry those keys blank instead of omitting them. An event id can now only be read by the push that carries it. No GTM change is needed.
+- Tests: the GTM emulator in `tests/js/gtm-tags.test.js` now models GTM's persistent data model and replays real pages in browser order (including a control run without the fix that must reproduce the bug). `MetaDeduplicationTest`'s `get()` helper was renamed `visit()` (it clashed with Laravel's `TestCase::get()` and stopped the suite from loading).
+- Stop Meta's pixel from sending an extra, un-paired PageView on every `history.pushState` (product swatches, options and listing filters): a head script sets `fbq.disablePushState` before the pixel initialises. New setting *Prevent extra Meta PageViews on URL changes* (on by default).
+
 - Meta browser + server deduplication for PageView, ViewContent, AddToCart, InitiateCheckout and Purchase: one canonical event ID per user action, shared by the dataLayer event (GTM Meta tag) and the server copy. See `docs/META-DEDUPLICATION.md`.
 - AddToCart ids are minted when the add is confirmed, one per add (no shared slot); a failed add sends nothing.
 - ViewContent fires only on product detail pages; InitiateCheckout only on the checkout page, once per cart.

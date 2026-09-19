@@ -20,6 +20,7 @@ use BotbleServerSideTracking\Plugin\Observers\OrderObserver;
 use BotbleServerSideTracking\Plugin\Observers\PaymentObserver;
 use BotbleServerSideTracking\Plugin\Services\FrontendScriptRenderer;
 use BotbleServerSideTracking\Plugin\Services\GtmLoaderDeduplicator;
+use BotbleServerSideTracking\Plugin\Services\MetaPixelHistoryGuard;
 use BotbleServerSideTracking\Plugin\Services\NativeMetaPixelSuppressor;
 use BotbleServerSideTracking\Plugin\Services\PageEvents;
 use BotbleServerSideTracking\Plugin\Services\ProductViewsPanelRenderer;
@@ -157,6 +158,14 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
             'ecommerce_checkout_footer',
             fn (?string $html): ?string => app(GtmLoaderDeduplicator::class)->removeLoaderRepeatedByFooter($html),
             GtmLoaderDeduplicator::PRIORITY
+        );
+
+        // Meta's pixel sends an extra PageView on every history.pushState; the storefront calls pushState for swatches,
+        // options and filters. See MetaPixelHistoryGuard.
+        add_filter(
+            array_filter([defined('THEME_FRONT_HEADER') ? THEME_FRONT_HEADER : null, 'ecommerce_checkout_header']),
+            fn (?string $html): ?string => app(MetaPixelHistoryGuard::class)->prepend($html),
+            MetaPixelHistoryGuard::PRIORITY
         );
 
         // GTM is the browser Meta owner: drop Botble's native Pixel copy (opt-in, see NativeMetaPixelSuppressor).

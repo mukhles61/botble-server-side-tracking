@@ -50,6 +50,18 @@ lists parents unless your feed exports variations).
   the cookie is already there, when no pixel/GTM is on the page, when the tab is hidden, or when the page is being left
   (`pagehide` / `visibilitychange`). Browser events never wait.
 
+## Extra PageViews from URL changes (Meta's automatic history PageView)
+
+Meta's pixel watches `history.pushState` and, on its own, sends a **new PageView with its own generated event ID** every time it is
+called. Botble's storefront calls `pushState` without loading a page: product swatches and options and listing filters. Each call
+therefore produced an additional browser PageView that carries no `page_view` ID from this plugin, so it could never be paired
+with the server copy (and Meta counted it as an extra PageView). The load of a page itself is unaffected.
+
+`MetaPixelHistoryGuard` prints a tiny script at the very top of `<head>` (before GTM and any Pixel code) that sets Meta's documented
+`fbq.disablePushState = true` on the `fbq` function the moment anything creates it. It has to be that early: setting the flag after
+the pixel has started is ignored (verified against the live pixel). It never creates, wraps or replaces `fbq` and fires nothing.
+Setting: *Prevent extra Meta PageViews on URL changes* (on by default; it needs the plugin and its Meta side enabled).
+
 ## Owner-side setup (in this order)
 
 1. **Deploy the plugin first.** It only *adds* dataLayer keys and events; nothing changes for GTM until you publish.
@@ -90,7 +102,47 @@ freshly generated one, so server purchases attribute to the visitor's session ra
 
 The Purchase pair fires on the thank-you page only when Botble itself renders its `purchase` dataLayer push (it requires the
 checkout session flag `tracked_start_checkout`). Botble's `google-ads-conversion` partial pushes a second, GA4-style `purchase`
-without an `event_id`; the Meta tag's trigger ignores it because it requires one.
+without an `event_id`. The Meta tag's trigger does require an `event_id`, but see the next section: on its own that is not enough.
+
+## GTM's persistent data model (why the Meta keys are blanked after every push)
+
+Google Tag Manager does not evaluate a push in isolation. Every key of every `dataLayer.push` stays in GTM's data model until a later
+push overwrites it, and a Data Layer Variable (and therefore a trigger condition such as "`event_id` matches `.+`") reads that
+merged state. A push that simply *omits* `event_id` is read back as the last `event_id` anything left behind.
+
+On the thank-you page the browser runs, in this order: (1) core's inline `purchase` push (`event_id` = order code, Purchase tag fires),
+(2) this plugin's `page_view` push at DOMContentLoaded (`event_id` = the PageView id), (3) Botble's `google-ads-conversion` partial, which
+pushes a second, id-less `purchase` on window load. Without a reset, (3) saw the PageView id and the Purchase's `content_ids`, passed the
+trigger, and a second browser Purchase went to Meta carrying an `sst_PageView_...` event ID.
+
+The fix is at the source, so it needs no GTM change and covers any theme or plugin that pushes a bare `view_item`, `begin_checkout` or
+`purchase`:
+
+* the storefront script pushes a **release** right after every push that carries one of its ids: `page_view`, the Buy Now `add_to_cart`
+  and, for a normal add, the `add_to_cart` the gtm-script override pushes synchronously as soon as `trackAddToCart` returns (the release
+  is scheduled with `setTimeout(..., 0)`, so it always lands after that push). The release has no `event` key
+  (so it triggers nothing) and `event_id`, `content_ids`, `contents`, `content_type`, `content_name`, `num_items`, `meta_value` and
+  `order_id` set to `''`. `''` is used rather than `null` because it can never match the trigger's `.+`, whatever GTM does with `null`;
+* the dataLayer pushes this plugin marks as repeats (reloaded thank-you page, second visit to the same checkout) carry the same keys blank
+  instead of omitting them.
+
+`tests/js/gtm-tags.test.js` replays whole pages against a GTM emulator that keeps the persistent model, including a control run without the
+release that must reproduce the bug. The fix was also checked against the real published container in a sandbox page (real `gtm.js`, `fbq`
+stubbed, outbound requests blocked by CSP).
+
+## Per-event audit
+
+| Event | Canonical `event_id` | Browser | Server | Replay by reload / back-forward | `history.pushState` |
+|---|---|---|---|---|---|
+| PageView | storefront script, `sst_PageView_<ms>_<rand>`, per page load | `page_view` -> GTM `SST Meta - PageView` | beacon -> CAPI, same id | a real reload is a real new page view (new id, one pair); bfcache restore runs nothing | Meta's auto history PageView is disabled by `MetaPixelHistoryGuard`; the script only boots on load |
+| ViewContent | PHP `PageEvents`, `sst_ViewContent_...`, product detail render only | core `view_item` + id -> `SST Meta - ViewContent` | beacon -> CAPI, same id | a real reload is a real new view; a repeat push without an id fires nothing | none |
+| AddToCart | storefront script, one per confirmed add | `add_to_cart` + id -> the existing Meta AddToCart tag | beacon -> CAPI, same id | a queued Buy Now is consumed once (sessionStorage), never replayed | none |
+| InitiateCheckout | PHP `PageEvents`, once per cart signature per checkout token | core `begin_checkout` + id -> `SST Meta - InitiateCheckout` | beacon -> CAPI, same id | session guard: same cart = no second event | none |
+| Purchase | the order code (`$order->code`) | core `purchase` + id -> `SST Meta - Purchase`, once per order (30-day cache guard) | order observers -> CAPI, `event_id` = order code, logged duplicates skipped | guarded: reload / back-forward push blank keys, nothing fires | none |
+
+Browser sources per event: GTM tags only (the plugin fires `fbq` itself only when *Let plugin manage Meta Pixel events* is ON, and Botble's
+native Facebook Pixel base code is removed when *Google Tag Manager owns the browser Meta Pixel* is ON). Server sources per event: the
+browser-event endpoint for the four page events, the order observers for Purchase.
 
 ## GA4
 

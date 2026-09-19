@@ -62,7 +62,7 @@ class MetaDeduplicationTest extends BaseTestCase
     public function testProductPageHasExactlyOneViewContentSharedWithTheDataLayer(): void
     {
         $product = $this->product();
-        $html = $this->get($product->url);
+        $html = $this->visit($product->url);
 
         $events = $this->pageEvents($html);
         $viewContent = array_values(array_filter($events, fn ($event) => $event['event_name'] === 'ViewContent'));
@@ -87,8 +87,8 @@ class MetaDeduplicationTest extends BaseTestCase
     {
         $product = $this->product();
 
-        $first = $this->pageEvents($this->get($product->url));
-        $second = $this->pageEvents($this->get($product->url));
+        $first = $this->pageEvents($this->visit($product->url));
+        $second = $this->pageEvents($this->visit($product->url));
 
         $this->assertNotSame($first[0]['event_id'], $second[0]['event_id'], 'a reload is a new page view: never reuse an id');
     }
@@ -103,7 +103,7 @@ class MetaDeduplicationTest extends BaseTestCase
         }
 
         foreach ($pages as $page) {
-            $html = $this->get($page);
+            $html = $this->visit($page);
 
             $this->assertTrue(str_contains($html, 'botbleSstLoaded'), $page . ' carries the SST script');
             $this->assertSame([], $this->pageEvents($html), $page . ' must have no ViewContent / InitiateCheckout / Purchase');
@@ -118,7 +118,7 @@ class MetaDeduplicationTest extends BaseTestCase
         $product = $this->product();
         $checkoutUrl = $this->buyNow($product, 2);
 
-        $html = $this->get($checkoutUrl);
+        $html = $this->visit($checkoutUrl);
         $events = $this->pageEvents($html);
 
         $this->assertSame(['InitiateCheckout'], array_column($events, 'event_name'));
@@ -144,15 +144,15 @@ class MetaDeduplicationTest extends BaseTestCase
     {
         $checkoutUrl = $this->buyNow($this->product(), 1);
 
-        $first = $this->get($checkoutUrl);
-        $second = $this->get($checkoutUrl);
-        $third = $this->get($checkoutUrl);
+        $first = $this->visit($checkoutUrl);
+        $second = $this->visit($checkoutUrl);
+        $third = $this->visit($checkoutUrl);
 
         $this->assertSame(1, count($this->pageEvents($first)));
         $this->assertSame([], $this->pageEvents($second), 'reload: no second InitiateCheckout');
         $this->assertSame([], $this->pageEvents($third));
         $this->assertSame(1, substr_count($second, '"event":"begin_checkout"'), 'core still pushes begin_checkout for GA4');
-        $this->assertSame(false, array_key_exists('event_id', $this->dataLayerEvent($second, 'begin_checkout')), 'but without an id, so the GTM Meta tag cannot fire');
+        $this->assertBlankMetaFields($this->dataLayerEvent($second, 'begin_checkout'), 'but without an id, so the GTM Meta tag cannot fire');
     }
 
     public function testChangingTheCartStartsANewCheckoutInitiation(): void
@@ -160,9 +160,9 @@ class MetaDeduplicationTest extends BaseTestCase
         $product = $this->product();
         $checkoutUrl = $this->buyNow($product, 1);
 
-        $first = $this->pageEvents($this->get($checkoutUrl));
+        $first = $this->pageEvents($this->visit($checkoutUrl));
         $again = $this->buyNow($product, 1);
-        $second = $this->pageEvents($this->get($again));
+        $second = $this->pageEvents($this->visit($again));
 
         $this->assertSame(1, count($first));
         $this->assertSame(1, count($second), 'a different cart is a new initiation');
@@ -173,7 +173,7 @@ class MetaDeduplicationTest extends BaseTestCase
     {
         setting()->set('ecommerce_google_tag_manager_enabled', '0');
 
-        $html = $this->get($this->buyNow($this->product(), 1));
+        $html = $this->visit($this->buyNow($this->product(), 1));
         $events = $this->pageEvents($html);
 
         $this->assertSame(['InitiateCheckout'], array_column($events, 'event_name'), 'GTM-less installs keep their server event');
@@ -207,8 +207,8 @@ class MetaDeduplicationTest extends BaseTestCase
         $order = $this->order();
         Cache::forget('botble_sst_browser_purchase_' . md5((string) $order->code));
 
-        $first = $this->get('/checkout/' . $order->token . '/success');
-        $reload = $this->get('/checkout/' . $order->token . '/success');
+        $first = $this->visit('/checkout/' . $order->token . '/success');
+        $reload = $this->visit('/checkout/' . $order->token . '/success');
         Cache::forget('botble_sst_browser_purchase_' . md5((string) $order->code));
 
         $this->assertSame(['Purchase'], array_column($this->pageEvents($first), 'event_name'));
@@ -225,8 +225,20 @@ class MetaDeduplicationTest extends BaseTestCase
         $order = $this->order();
         Cache::forget('botble_sst_browser_purchase_' . md5((string) $order->code));
 
-        $this->assertSame([], $this->pageEvents($this->get('/checkout/' . $order->token . '/success')));
-        $this->assertSame(false, array_key_exists('event_id', $this->purchasePush($order)));
+        $this->assertSame([], $this->pageEvents($this->visit('/checkout/' . $order->token . '/success')));
+        $this->assertBlankMetaFields($this->purchasePush($order), 'server-only Purchase: the push carries no id for GTM to send');
+    }
+
+    /**
+     * GTM keeps a dataLayer key until something overwrites it, so a push that has no id of its own must BLANK the Meta keys
+     * rather than omit them: an omitted event_id is read back as the last one any earlier push (PageView...) left behind.
+     */
+    protected function assertBlankMetaFields(array $push, string $message): void
+    {
+        foreach (['event_id', 'content_ids', 'contents', 'content_type', 'content_name', 'num_items', 'meta_value', 'order_id'] as $key) {
+            $this->assertSame('', $push[$key] ?? '', $message . " ({$key})");
+            $this->assertArrayHasKey($key, $push, $message . " ({$key} must be present and blank, not omitted)");
+        }
     }
 
     /* ---------------------------------------------------- server payload + attribution */
@@ -332,17 +344,17 @@ class MetaDeduplicationTest extends BaseTestCase
     {
         setting()->set(['ecommerce_facebook_pixel_id' => '555666777888999']);
 
-        $kept = $this->get('/');
+        $kept = $this->visit('/');
         $this->assertSame(1, substr_count($kept, "fbq('init', 555666777888999)"), 'off (default): the native pixel is untouched');
 
         setting()->set('botble_sst_strip_native_meta_pixel', true);
 
-        $stripped = $this->get('/');
+        $stripped = $this->visit('/');
         $this->assertSame(0, substr_count($stripped, "fbq('init'"), 'on: no native fbq init');
         $this->assertSame(0, substr_count($stripped, '<!-- Meta Pixel Code -->'));
         $this->assertSame(substr_count($kept, 'gtm.start'), substr_count($stripped, 'gtm.start'), 'the GTM loader is untouched');
 
-        $checkout = $this->get($this->buyNow($this->product(), 1));
+        $checkout = $this->visit($this->buyNow($this->product(), 1));
         $this->assertSame(0, substr_count($checkout, "fbq('init'"), 'and on the checkout layout too');
     }
 
@@ -412,7 +424,7 @@ class MetaDeduplicationTest extends BaseTestCase
         $purchaseKey = 'botble_sst_browser_purchase_' . md5((string) $order->code);
 
         // ViewContent: the real product page
-        $page = $this->get($product->url);
+        $page = $this->visit($product->url);
         $viewContent = array_values(array_filter($this->pageEvents($page), fn ($event) => $event['event_name'] === 'ViewContent'))[0];
         $viewPush = $this->dataLayerEvent($page, 'view_item');
         $viewRepeat = $viewPush;
@@ -420,8 +432,8 @@ class MetaDeduplicationTest extends BaseTestCase
 
         // InitiateCheckout: the real checkout page, then the same checkout again
         $checkoutUrl = $this->buyNow($product, 2);
-        $first = $this->get($checkoutUrl);
-        $again = $this->get($checkoutUrl);
+        $first = $this->visit($checkoutUrl);
+        $again = $this->visit($checkoutUrl);
         $checkout = $this->pageEvents($first)[0];
 
         // Purchase: what core renders for the order (first time, then after the browser copy was handed out)
@@ -509,7 +521,7 @@ class MetaDeduplicationTest extends BaseTestCase
     /** one render of core's purchase dataLayer push -- does NOT reset the once-per-order cache */
     protected function renderPurchasePush(Order $order): array
     {
-        $this->get('/');
+        $this->visit('/');
 
         $gtm = app(GoogleTagManager::class);
         (new \ReflectionProperty($gtm, 'dataLayer'))->setValue($gtm, []);
@@ -521,7 +533,7 @@ class MetaDeduplicationTest extends BaseTestCase
     }
 
     /** GET as the simulated browser (cookies + CSRF token kept between calls) */
-    protected function get(string $uri, array $headers = []): string
+    protected function visit(string $uri, array $headers = []): string
     {
         return $this->send('GET', $uri, [], $headers)->getContent();
     }
@@ -551,7 +563,7 @@ class MetaDeduplicationTest extends BaseTestCase
     /** the Buy Now request the theme sends; returns the checkout URL the server answers with */
     protected function buyNow(Product $product, int $quantity): string
     {
-        $this->get('/');
+        $this->visit('/');
 
         $response = $this->send('POST', '/cart/add-to-cart', ['id' => $product->getKey(), 'qty' => $quantity, 'checkout' => 1], [
             'X-CSRF-TOKEN' => $this->csrf,
