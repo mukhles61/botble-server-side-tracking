@@ -216,9 +216,14 @@ payment-completed default automatically: a pending COD order no longer sends a b
 ### One Purchase, two copies
 
 For one logical purchase the browser and the server use the **same event id, the order code**, and the same `custom_data` (one function builds
-both), so Meta deduplicates the pair. GA4's `transaction_id` is the same order code. The browser copy is pushed into the dataLayer either by
-core (in the session that placed the order: `enrichDataLayer` adds the id) or, when core did not push it (a revisit has no `tracked_start_checkout`
-session flag), by the storefront script itself (`push_datalayer` in the page descriptor). The two are mutually exclusive: never both.
+both), so Meta deduplicates the pair. GA4's `transaction_id` is the same order code. The id-bearing browser copy is pushed into the dataLayer by the storefront script
+ONLY (from the page descriptor); core's own `purchase` push (rendered in the session that placed the order) carries blank Meta keys, because it is
+inline HTML that a Back / Forward history restore would run again.
+
+**Once per order per tab.** The database claim (`browser_purchase_at`) decides what a *server response* may carry, but it cannot reach HTML the
+browser already holds: Back / Forward can restore an earlier same-URL page from the browser cache with the descriptor still inlined. The script
+therefore sets a `sessionStorage` key `botble_sst_purchase_<order code>` BEFORE it emits (dataLayer push or `fbq`), and a page that finds the key
+emits nothing. Storage that is unavailable fails open (the first Purchase is never suppressed). Meta deduplication is not relied on for this.
 
 An order that is not approved gets a **blank** Purchase, never an omitted one (the Meta keys are set to `''`): GTM keeps a key until it is
 overwritten, so an omitted `event_id` would be read back as the PageView's. That is the phantom-Purchase bug fixed in 6a05313, and it stays

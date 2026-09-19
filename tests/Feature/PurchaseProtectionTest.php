@@ -360,7 +360,7 @@ class PurchaseProtectionTest extends BaseTestCase
 
         $this->assertSame(['Purchase'], array_column($events, 'event_name'));
         $this->assertSame($order->code, $events[0]['event_id']);
-        $this->assertTrue($events[0]['push_datalayer'], 'no core push in a new session: the plugin\'s script pushes it');
+        $this->assertArrayNotHasKey('push_datalayer', $events[0], 'the plugin\'s script is the only id-bearing pusher, in every session');
         $this->assertSame([], $this->pageEvents($this->success($order)), 'and only once');
     }
 
@@ -450,23 +450,26 @@ class PurchaseProtectionTest extends BaseTestCase
         $this->assertFalse(app(PurchaseClaims::class)->browserClaimed($order));
     }
 
-    public function testCorePushAndThePluginsOwnPushAreMutuallyExclusive(): void
+    public function testCoresInlinePurchasePushNeverCarriesTheIdSoOnlyTheGuardedScriptPushCanRepeatNothing(): void
     {
         $order = $this->order('completed');
 
-        // core pushes `purchase` in the session that placed the order: the id rides on core's push, the script stays silent
+        // core pushes `purchase` inline in the session that placed the order; a history restore would re-run it, so the id never rides on it
         $this->visit('/');
         $pageEvents = app(PageEvents::class);
         $data = $pageEvents->enrichDataLayer(['transaction_id' => $order->code, 'value' => 1, 'items' => []], 'purchase');
 
-        $this->assertSame($order->code, $data['event_id']);
-        $descriptor = (new \ReflectionMethod($pageEvents, 'events'))->invoke($pageEvents)['Purchase'];
-        $this->assertFalse($descriptor['datalayer'], 'core\'s push carries it: the script must not push a second id-bearing purchase');
+        $this->assertSame('', $data['event_id'], 'core\'s push carries blank Meta keys, never the id');
+        $this->assertSame('', $data['content_ids']);
+        $this->assertSame($order->code, $data['transaction_id'], 'GA4\'s own keys are untouched');
 
-        // a revisit has no core push: the script pushes it, once
+        $descriptor = (new \ReflectionMethod($pageEvents, 'events'))->invoke($pageEvents)['Purchase'];
+        $this->assertSame($order->code, $descriptor['event_id'], 'the descriptor for the script exists, and only the script pushes the id');
+
+        // the same for a session without a core push: exactly one descriptor, handed to the script
         $other = $this->order('completed');
         $events = $this->pageEvents($this->success($other));
-        $this->assertTrue($events[0]['push_datalayer']);
+        $this->assertSame([$other->code], array_column($events, 'event_id'));
     }
 
     /* ================================================================================== duplicates: server */
