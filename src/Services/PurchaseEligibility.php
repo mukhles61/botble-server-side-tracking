@@ -19,7 +19,7 @@ use Illuminate\Support\Carbon;
  * The rule, in this order:
  *
  *   1. plugin enabled and license active                                       (both channels)
- *   2. browser channel only: the master switch (Server-only Purchase) is off
+ *   2. browser channel only: the master switch (Browser Purchase) is on
  *   3. denied states: payment failed / canceled / refunded / refunding / fraud, order canceled / returned  -> never
  *   4. a FREE order (amount 0) has no payment to confirm: the channel's "track free orders" switch alone decides
  *   5. otherwise PAYMENT MUST BE COMPLETED. This is mandatory and cannot be configured away: order status "processing" or

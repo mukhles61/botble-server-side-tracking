@@ -10,7 +10,7 @@ final class PurchaseDecision
     private const MESSAGES = [
         'plugin_disabled' => 'The plugin is disabled.',
         'license_inactive' => 'The plugin license is not active.',
-        'browser_purchase_disabled' => 'Browser Purchase is switched off (Server-only Purchase).',
+        'browser_purchase_disabled' => 'Browser Purchase is switched off.',
         'not_purchasable' => 'The order or its payment is cancelled, failed, refunded, refunding, fraud or returned.',
         'free_order_not_tracked' => 'Free orders are not tracked as Purchase events on this channel.',
         'payment_not_confirmed' => 'Payment is not confirmed (Payment status must be completed).',
