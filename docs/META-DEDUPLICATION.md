@@ -37,10 +37,10 @@ lists parents unless your feed exports variations).
 * ViewContent fires only where Botble renders a product detail page. Home, listing, category, search and cart never do.
 * InitiateCheckout fires only on the checkout route. The same cart on the same checkout never produces a second one (session
   guard); a changed cart is a new initiation. The thank-you page is never an initiation.
-* Purchase is handed to the browser once per order (30-day cache guard), so reloading the thank-you page repeats nothing. It is
-  **off by default** (*Server-only Purchase* stays ON, exactly as before): an install only starts sending a browser Purchase
-  when an administrator turns that setting OFF. Stores that already saved the settings page hold an explicit `1`, so the switch
-  must be changed by hand.
+* Purchase is handed to the browser only when Purchase Protection approves the order (payment confirmed, see the Purchase Protection
+  section) and at most once per order, ever (a database claim), so reloading the thank-you page repeats nothing. It is **off by default**
+  (*Server-only Purchase* stays ON): an install only starts sending a browser Purchase when an administrator turns that setting OFF.
+  Stores that already saved the settings page hold an explicit `1`, so the switch must be changed by hand.
 * `_fbp` / `_fbc` / `_ga` are excluded from Laravel's cookie encryption (they are written in the clear by Meta / Google
   JavaScript, and were previously dropped, so no server event carried them). The storefront script also posts the values it read,
   and the server only accepts values shaped like a Meta id. `fbc` is derived from an `fbclid` in the landing URL only when the
@@ -97,7 +97,8 @@ Verified against the real `fbevents.js` v2.9.403 source (see `tests/js/pixel-his
      browser Pixel is the native one.
    * *Let plugin manage Meta Pixel events* -> OFF, and *Inject Meta Pixel base script* -> OFF (GTM owns the browser Pixel).
    * *Server-only Purchase* -> OFF to enable the browser Purchase that pairs with the server one (leave ON to keep Purchase
-     server-only).
+     server-only). It is under *Browser Purchase Protection*; the browser Purchase is only ever sent for an order whose payment is
+     confirmed.
 4. Verify in Meta Events Manager > Test Events: each event should show one Browser and one Server row with the same Event ID
    (deduplicated).
 
@@ -155,11 +156,99 @@ stubbed, outbound requests blocked by CSP).
 | ViewContent | PHP `PageEvents`, `sst_ViewContent_...`, product detail render only | core `view_item` + id -> `SST Meta - ViewContent` | beacon -> CAPI, same id | a real reload is a real new view; a repeat push without an id fires nothing | none |
 | AddToCart | storefront script, one per confirmed add | `add_to_cart` + id -> the existing Meta AddToCart tag | beacon -> CAPI, same id | a queued Buy Now is consumed once (sessionStorage), never replayed | none |
 | InitiateCheckout | PHP `PageEvents`, once per cart signature per checkout token | core `begin_checkout` + id -> `SST Meta - InitiateCheckout` | beacon -> CAPI, same id | session guard: same cart = no second event | none |
-| Purchase | the order code (`$order->code`) | core `purchase` + id -> `SST Meta - Purchase`, once per order (30-day cache guard) | order observers -> CAPI, `event_id` = order code, logged duplicates skipped | guarded: reload / back-forward push blank keys, nothing fires | none |
+| Purchase | the order code (`$order->code`) | only if Purchase Protection approves the order (payment confirmed): core `purchase` + id, or the script's own push on a revisit -> `SST Meta - Purchase`, once per order (database claim) | order observers -> CAPI, `event_id` = order code, logged duplicates skipped | guarded: reload / back-forward push blank keys, nothing fires | none |
 
 Browser sources per event: GTM tags only (the plugin fires `fbq` itself only when *Let plugin manage Meta Pixel events* is ON, and Botble's
 native Facebook Pixel base code is removed when *Google Tag Manager owns the browser Meta Pixel* is ON). Server sources per event: the
 browser-event endpoint for the four page events, the order observers for Purchase.
+
+## Purchase Protection (browser and server)
+
+**The rule: no Purchase is ever sent before payment is confirmed** -- not by the server, not by the browser. Payment confirmed means the
+order's `Payment` record has status `completed` (an admin's *Confirm payment*, the courier "delivered" automation, or an instant gateway that
+confirms the charge itself). "Order created", "thank-you page loaded" and order status `processing` / `completed` are not payment.
+
+One decision makes it: `PurchaseEligibility::decide(order, channel, context)`. The four server triggers (through `PurchaseSender`), the admin
+retry and the browser Purchase on the order-success page all ask it, so browser and server can have separate switches but cannot drift apart
+on payment. Steps, in order:
+
+1. plugin enabled and license active (both channels);
+2. browser only: the master switch *Server-only Purchase* (`disable_browser_purchase`) must be OFF;
+3. **denied states** -- payment failed / canceled / refunded / refunding / fraud, order canceled / returned -- never send automatically;
+4. **free order** (final amount 0): there is no payment to confirm, so the channel's *Track free orders* switch alone decides. It is the one
+   explicit exception to the payment rule; with it OFF a free order sends nothing on that channel, whatever its payment record says;
+5. otherwise **the payment must be `completed`**. This cannot be configured away: *order status processing* / *completed* are ADDITIONAL
+   conditions (step 7), never a substitute -- with a pending payment they send nothing;
+6. *Manual ... only* on the channel: server = automatic sends are blocked; browser = only an order an admin *armed* (arming needs steps 1-5,
+   so an unpaid order can never be armed into a real Purchase);
+7. at least one enabled trigger of the channel is satisfied: payment completed, or order processing, or order completed;
+8. browser only: see the deduplication window below.
+
+| | Server (Meta + GA4) | Browser (Meta, through GTM) |
+|---|---|---|
+| Master switch | -- | `disable_browser_purchase` (ON = no browser Purchase) |
+| Payment completed | `purchase_on_payment_completed` | `browser_purchase_on_payment_completed` |
+| Order processing | `purchase_on_order_processing` | `browser_purchase_on_order_processing` |
+| Order completed | `purchase_on_order_completed` | `browser_purchase_on_order_completed` |
+| Manual only | `purchase_manual_only` | `browser_purchase_manual_only` |
+| Free orders | `purchase_track_free_orders` | `browser_purchase_track_free_orders` |
+| Prevent duplicates | always on, per platform | always on, one browser Purchase per order |
+
+Defaults: payment completed ON for both channels, everything else OFF. Stores that already run the browser Purchase (Server-only OFF) get the
+payment-completed default automatically: a pending COD order no longer sends a browser Purchase.
+
+### What happens in each case
+
+* **COD.** Order placed, payment pending: no browser Purchase and no server Purchase, whatever the thank-you page does. The admin later
+  confirms the payment: the server Purchase (Meta and GA4) is sent then. The customer's browser may be gone, so **no browser event is
+  invented at that moment**. If the customer later opens their order-success link again (any session) and the payment is confirmed, the
+  browser Purchase is sent once.
+* **Instant payment.** The payment is already completed when the success page renders: browser and server both send, with the same event id.
+  If the gateway confirms a moment after the redirect, the first render sends nothing (payment still pending) and a later render, once it is
+  confirmed, does.
+* **Free orders.** Only through the *Track free orders* switch of each channel (see step 4).
+* **Manual.** *Send test Purchase* (Settings > Testing Tools) is a TEST and never a production Purchase: it works only while Meta Test Mode is
+  ON, sends to Meta Test Events only (nothing to GA4, which has no test mode), uses the event id `test_<order code>` and carries no order code,
+  so it can neither count as nor block the real Purchase. *Retry* (Logs) re-sends a FAILED Purchase log for a real order: it needs the same
+  approval as an automatic Purchase except the trigger switches and *Manual only* (it is what those exist to override), so it can never turn an
+  unpaid order into a Purchase. *Arm browser Purchase* (Settings > Testing Tools) is the browser side of *Manual browser Purchase only*.
+
+### One Purchase, two copies
+
+For one logical purchase the browser and the server use the **same event id, the order code**, and the same `custom_data` (one function builds
+both), so Meta deduplicates the pair. GA4's `transaction_id` is the same order code. The browser copy is pushed into the dataLayer either by
+core (in the session that placed the order: `enrichDataLayer` adds the id) or, when core did not push it (a revisit has no `tracked_start_checkout`
+session flag), by the storefront script itself (`push_datalayer` in the page descriptor). The two are mutually exclusive: never both.
+
+An order that is not approved gets a **blank** Purchase, never an omitted one (the Meta keys are set to `''`): GTM keeps a key until it is
+overwritten, so an omitted `event_id` would be read back as the PageView's. That is the phantom-Purchase bug fixed in 6a05313, and it stays
+fixed: the Meta Purchase tag also requires a non-empty `event_id`.
+
+### Duplicate protection
+
+Claims are stored in the database (columns on `botble_sst_payloads`), decided by an atomic `UPDATE ... WHERE <column> IS NULL`, so nothing
+depends on the cache driver and a cache clear cannot forget them.
+
+* **Browser: one Purchase per order, ever** (`browser_purchase_at`). The claim is taken only AFTER the order was approved, so a pending or denied
+  render never uses it up. Reload, back / forward, a new session and a cache clear cannot repeat it.
+* **Server: one claim per order per destination** (`meta_purchase_claimed_at`, `ga4_purchase_claimed_at`) plus the successful-log check. Meta and
+  GA4 are tracked separately: if Meta succeeds and GA4 fails, a retry sends GA4 only. A send that fails gives its claim back; two racing
+  triggers cannot both send (the loser stands down; a claim older than two minutes is taken over). Payment completion is the moment every
+  order is re-evaluated, so an order moved to `processing` while pending is still sent once its payment is confirmed.
+* The two are independent: neither blocks the other.
+
+### Meta deduplication window
+
+Meta deduplicates a browser and a server event with the same event name and event id only when both arrive within **48 hours** of each other
+(Meta's Conversions API documentation, "Handling duplicate events"). A browser Purchase that arrives later would be counted as a second purchase.
+So when a server Meta Purchase already exists for the order, the browser copy is sent only while that server Purchase is younger than
+**48 hours minus a 12-hour safety margin** (36 hours; `PurchaseEligibility::META_DEDUP_WINDOW_HOURS` and `META_DEDUP_SAFETY_MARGIN_HOURS`); a later
+revisit sends no browser Purchase. If no server Purchase exists there is nothing to double-count and the browser copy stays eligible.
+
+### GA4
+
+GA4 Purchase stays server-only (see the GA4 section) and uses the same eligibility decision as the server Meta Purchase, with
+`transaction_id` = the order code: it can never be sent for an unpaid order.
 
 ## GA4
 

@@ -75,6 +75,11 @@ Route::group(['namespace' => 'BotbleServerSideTracking\Plugin\Http\Controllers']
                 'as' => 'settings.test',
                 'permission' => 'botble-server-side-tracking.settings',
             ]);
+            Route::post('settings/arm-browser-purchase', [
+                'uses' => 'SettingsController@armBrowserPurchase',
+                'as' => 'settings.arm-browser-purchase',
+                'permission' => 'botble-server-side-tracking.settings',
+            ]);
 
             Route::prefix('license')->group(function (): void {
                 Route::get('/', [

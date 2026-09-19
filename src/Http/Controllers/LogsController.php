@@ -70,9 +70,17 @@ class LogsController extends BaseController
             return back()->with('error_msg', 'Order was not found.');
         }
 
-        $sender->send($order, 'manual');
+        if ($log->success) {
+            return back()->with('error_msg', 'Only failed Purchase logs can be retried.');
+        }
 
-        return back()->with('success_msg', 'Purchase retry queued.');
+        $result = $sender->send($order, PurchaseSender::TRIGGER_RETRY);
+
+        if (! empty($result['decision'])) {
+            return back()->with('error_msg', 'Not retried: ' . $result['reason']);
+        }
+
+        return back()->with($result['sent'] ? 'success_msg' : 'error_msg', $result['sent'] ? 'Purchase retried.' : 'The retry was not accepted; see the new log entry.');
     }
 
     public function deleteOld(Request $request)

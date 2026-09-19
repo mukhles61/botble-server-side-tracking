@@ -20,10 +20,18 @@ class TrackingPayload extends BaseModel
         'user_agent',
         'status',
         'sent_at',
+        'browser_purchase_at',
+        'browser_purchase_armed_at',
+        'meta_purchase_claimed_at',
+        'ga4_purchase_claimed_at',
     ];
 
     protected $casts = [
         'payload' => 'array',
         'sent_at' => 'datetime',
+        'browser_purchase_at' => 'datetime',
+        'browser_purchase_armed_at' => 'datetime',
+        'meta_purchase_claimed_at' => 'datetime',
+        'ga4_purchase_claimed_at' => 'datetime',
     ];
 }

@@ -147,7 +147,17 @@ t('G15 no hard-coded pixel id / currency / container id in any tag', !container.
  * ("event_id is not empty") passed and a second browser Purchase went to Meta carrying a PageView id.
  */
 function realPage(corePush, coreEvent, options = {}) {
-    const env = makeEnv(OFF, { href: 'https://shop.test/checkout/tok/success', path: '/checkout/tok/success', readyState: 'loading', cookies: READY.cookies });
+    let file = OFF;
+
+    if (options.pageEvents) {
+        file = path.join(process.argv[3], 'variant-' + process.pid + '.js');
+        fs.writeFileSync(file, fs.readFileSync(OFF, 'utf8').replace(/var pageEvents = .*?;$/m, () => 'var pageEvents = ' + JSON.stringify(options.pageEvents) + ';'));
+    }
+
+    const env = makeEnv(file, { href: 'https://shop.test/checkout/tok/success', path: '/checkout/tok/success', readyState: 'loading', cookies: READY.cookies });
+
+    if (options.pageEvents) fs.unlinkSync(file);
+
     const gtm = gtmPage();
 
     if (corePush) gtm.push(Object.assign({ event: coreEvent }, corePush));
@@ -209,6 +219,29 @@ for (const released of [true, false]) {
 }
 
 t('P9 every browser Meta event on every page kind carries an id of its own type: PageView sst_PageView_*, ViewContent sst_ViewContent_*, InitiateCheckout sst_InitiateCheckout_*, Purchase the order code', pages.concat([thankYou]).every((page) => page.meta.every((call) => (call.name === 'Purchase' ? call.id === orderCode : new RegExp('^sst_' + call.name + '_').test(call.id)))), pages.map((page) => page.meta));
+
+/*
+ * PURCHASE PROTECTION: what GTM does on the kinds of thank-you page the plugin can now produce.
+ *  approved, revisit (no core push, the session flag is gone): the script pushes the purchase itself
+ *  approved, same session (core pushed and carried the id):    the script stays silent
+ *  NOT approved (payment pending / denied / already claimed):  a blank core push and no descriptor
+ */
+const approved = { event_name: 'Purchase', event_id: orderCode, custom_data: purchaseFixture.descriptor.custom_data, server_copy: false };
+const revisit = realPage(null, null, { pageEvents: [Object.assign({ push_datalayer: true }, approved)], bareLoadPush: bare });
+const revisitPurchases = revisit.meta.filter((call) => call.name === 'Purchase');
+t('PP1 approved revisit (no core push): exactly ONE browser Purchase, id = the order code, even with the id-less load-time purchase of core after it', revisitPurchases.length === 1 && revisitPurchases[0].id === orderCode, revisit.meta);
+const revisitCall = revisit.gtm.calls.find((call) => call.name === 'Purchase');
+t('PP2 and it carries the same value and contents the server sends, with exactly one PageView of its own id', !!revisitCall && JSON.stringify(revisitCall.params.contents) === JSON.stringify(approved.custom_data.contents) && revisitCall.params.value === approved.custom_data.value && revisit.meta.filter((call) => call.name === 'PageView').length === 1, revisit.meta);
+t('PP3 no browser Purchase ever inherits a PageView id (the release blanks the keys after the plugin push)', revisit.meta.filter((call) => call.name === 'Purchase').every((call) => !/^sst_/.test(call.id)), revisit.meta);
+
+const sameSession = realPage(purchaseFixture.push, 'purchase', { pageEvents: [Object.assign({ push_datalayer: false }, approved)], bareLoadPush: bare });
+t('PP4 approved, same session (the core push carries the id, push_datalayer false): still exactly ONE Purchase, not two', sameSession.meta.filter((call) => call.name === 'Purchase').length === 1, sameSession.meta);
+
+const doubled = realPage(purchaseFixture.push, 'purchase', { pageEvents: [Object.assign({ push_datalayer: true }, approved)], bareLoadPush: bare });
+t('PP5 control: if BOTH core and the script pushed the id (what push_datalayer prevents) the GTM tag fires twice, so this test would catch it', doubled.meta.filter((call) => call.name === 'Purchase').length === 2, doubled.meta);
+
+const notApproved = realPage(purchaseFixture.suppressedPush, 'purchase', { pageEvents: [], bareLoadPush: bare });
+t('PP6 NOT approved (payment pending / denied / already claimed): a blank core push, no descriptor and an id-less load push give ZERO Meta Purchases, PageView still exactly one', notApproved.meta.filter((call) => call.name === 'Purchase').length === 0 && notApproved.meta.filter((call) => call.name === 'PageView').length === 1, notApproved.meta);
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

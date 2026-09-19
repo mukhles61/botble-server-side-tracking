@@ -12,53 +12,52 @@ class PurchaseSender
 {
     protected const LICENSE_SLUG = 'botble-server-side-tracking';
 
+    /** the trigger name an admin retry sends with; every other trigger is an automatic one */
+    public const TRIGGER_RETRY = 'retry';
+
     public function __construct(
         protected TrackingSettings $settings,
         protected PayloadBuilder $builder,
         protected MetaCapiClient $meta,
         protected Ga4Client $ga4,
-        protected EventLogService $logs
+        protected EventLogService $logs,
+        protected PurchaseEligibility $eligibility,
+        protected PurchaseClaims $claims
     ) {
     }
 
     /**
-     * The single choke point every purchase-triggering path funnels
-     * through -- OrderObserver, PaymentObserver, and the admin
-     * test/retry actions all call this rather than MetaCapiClient/
-     * Ga4Client directly. Gating here (rather than route middleware,
-     * which can't apply to a model-observer-triggered call with no HTTP
-     * request/response cycle) is what makes the license check cover the
-     * real dispatch, not just the public browser-event route.
+     * The single choke point every production Purchase funnels through -- OrderObserver, PaymentObserver, the placed-order listeners and
+     * the admin retry all call this rather than MetaCapiClient / Ga4Client directly. It asks PurchaseEligibility first, so no trigger
+     * can send a Purchase for an order whose payment is not confirmed (or that is denied / free-and-untracked), and it is the same
+     * decision the browser Purchase is subject to.
      *
-     * A license lapse doesn't just silently drop the event: it's logged
-     * as a failed 'Purchase' entry (same shape sendMeta/sendGa4 already
-     * use) so it shows up in Logs and can be replayed via the existing
-     * retry action once the license is active again.
+     * A license lapse doesn't just silently drop the event: it's logged as a failed 'Purchase' entry so it shows up in Logs and can be
+     * replayed via the retry action once the license is active again.
+     *
+     * Duplicates are prevented per DESTINATION, not per order: Meta and GA4 each have their own atomic claim and their own successful-log
+     * check, so if Meta succeeds and GA4 fails a retry sends GA4 only, and two racing triggers cannot both send.
      */
-    public function send(Order $order, string $trigger = 'manual'): array
+    public function send(Order $order, string $trigger): array
     {
-        if (! (bool) setting(LicenseSettingsKeys::isActive(self::LICENSE_SLUG), false)) {
-            $this->logLicenseSkip($order);
+        $decision = $this->eligibility->decide(
+            $order,
+            PurchaseEligibility::CHANNEL_SERVER,
+            $trigger === self::TRIGGER_RETRY ? PurchaseEligibility::CONTEXT_RETRY : PurchaseEligibility::CONTEXT_AUTOMATIC
+        );
 
-            return ['sent' => false, 'reason' => 'License inactive'];
-        }
+        if (! $decision->allowed) {
+            if ($decision->reason === 'license_inactive' && $this->settings->bool('enabled')) {
+                $this->logLicenseSkip($order);
+            }
 
-        if (! $this->settings->bool('enabled')) {
-            return ['sent' => false, 'reason' => 'Plugin disabled'];
-        }
-
-        if ($this->settings->bool('purchase_manual_only') && $trigger !== 'manual') {
-            return ['sent' => false, 'reason' => 'Manual trigger only is enabled'];
+            return ['sent' => false, 'reason' => $decision->message(), 'decision' => $decision->reason];
         }
 
         $storedPayload = TrackingPayload::query()
             ->where('order_id', $order->id)
             ->latest()
             ->first();
-
-        if ($storedPayload?->status === 'sent') {
-            return $this->skipSentPayload($order, (string) $order->code);
-        }
 
         $payloads = $this->builder->fromOrder($order, $storedPayload);
         $orderCode = (string) $order->code;
@@ -73,12 +72,57 @@ class PurchaseSender
         }
 
         $successful = collect($results)->contains(fn ($result) => (bool) ($result['success'] ?? false));
+        $complete = $results !== [] && collect($results)->every(fn ($result) => (bool) ($result['success'] ?? false));
 
-        if ($storedPayload && $successful) {
-            $storedPayload->update(['status' => 'sent', 'sent_at' => Carbon::now()]);
+        // advisory only: the per-destination claims and logs decide what is sent, never this flag
+        if ($complete) {
+            TrackingPayload::query()->where('order_id', $order->id)->update(['status' => 'sent', 'sent_at' => Carbon::now()]);
         }
 
         return ['sent' => $successful, 'results' => $results];
+    }
+
+    /**
+     * The admin's "Send test Purchase". A test is NOT a production Purchase: it bypasses eligibility so an admin can check the
+     * connection with any order, and to keep that bypass from ever polluting real data it is confined --
+     *   - only while Meta Test Mode is ON with a test event code, so Meta files it under Test Events;
+     *   - Meta only (GA4's Measurement Protocol has no test mode, so nothing is sent to GA4);
+     *   - under its own event_id (`test_<order code>`) and with no order code on the log, so it can never satisfy or block the real
+     *     Purchase's duplicate check, and it takes no claim.
+     */
+    public function sendTest(Order $order): array
+    {
+        if (! (bool) setting(LicenseSettingsKeys::isActive(self::LICENSE_SLUG), false)) {
+            return ['sent' => false, 'reason' => 'The plugin license is not active.'];
+        }
+
+        if (! $this->settings->bool('enabled') || ! $this->settings->bool('meta_enabled')) {
+            return ['sent' => false, 'reason' => 'The plugin and Meta must be enabled.'];
+        }
+
+        if (! $this->settings->bool('meta_test_mode') || trim((string) $this->settings->get('meta_test_event_code')) === '') {
+            return ['sent' => false, 'reason' => 'A test Purchase is only sent while Meta Test Mode is ON with a test event code. To send a real Purchase for a paid order use Retry in the Logs.'];
+        }
+
+        $payload = $this->builder->fromOrder($order, TrackingPayload::query()->where('order_id', $order->id)->latest()->first())['meta'];
+        $payload['event_id'] = 'test_' . $order->code;
+
+        $response = $this->meta->send($payload);
+
+        $this->logs->record(
+            'meta',
+            'Purchase',
+            $payload['event_id'],
+            $order->id,
+            null,
+            $response['payload'] ?? $payload,
+            $response['status'] ?? null,
+            $response['body'] ?? null,
+            (bool) ($response['success'] ?? false),
+            $response['error'] ?? null
+        );
+
+        return ['sent' => (bool) ($response['success'] ?? false), 'test' => true, 'results' => ['meta' => $response]];
     }
 
     protected function logLicenseSkip(Order $order): void
@@ -94,72 +138,56 @@ class PurchaseSender
         }
     }
 
-    protected function skipSentPayload(Order $order, string $orderCode): array
-    {
-        $results = [];
-
-        if ($this->settings->bool('meta_enabled') && $this->settings->bool('meta_server_purchase')) {
-            $this->logs->duplicate('meta', 'Purchase', $orderCode, $order->id, $orderCode);
-            $results['meta'] = ['success' => true, 'duplicate' => true];
-        }
-
-        if ($this->settings->bool('ga4_enabled') && $this->settings->bool('ga4_send_purchase')) {
-            $this->logs->duplicate('ga4', 'purchase', $orderCode, $order->id, $orderCode);
-            $results['ga4'] = ['success' => true, 'duplicate' => true];
-        }
-
-        return ['sent' => true, 'duplicate' => true, 'reason' => 'Tracking payload already sent.', 'results' => $results];
-    }
-
     protected function sendMeta(Order $order, string $orderCode, array $payload): array
     {
-        if ($this->logs->hasSuccessful('meta', 'Purchase', $orderCode, $orderCode)) {
-            $this->logs->duplicate('meta', 'Purchase', $orderCode, $order->id, $orderCode);
-
-            return ['success' => true, 'duplicate' => true];
-        }
-
-        $response = $this->meta->send($payload);
-
-        $this->logs->record(
-            'meta',
-            'Purchase',
-            $orderCode,
-            $order->id,
-            $orderCode,
-            $response['payload'] ?? $payload,
-            $response['status'] ?? null,
-            $response['body'] ?? null,
-            (bool) ($response['success'] ?? false),
-            $response['error'] ?? null
-        );
-
-        return $response;
+        return $this->sendOnce($order, 'meta', 'Purchase', $orderCode, $payload, fn (array $body) => $this->meta->send($body));
     }
 
     protected function sendGa4(Order $order, string $orderCode, array $payload): array
     {
-        if ($this->logs->hasSuccessful('ga4', 'purchase', $orderCode, $orderCode)) {
-            $this->logs->duplicate('ga4', 'purchase', $orderCode, $order->id, $orderCode);
+        return $this->sendOnce($order, 'ga4', 'purchase', $orderCode, $payload, fn (array $body) => $this->ga4->send($body));
+    }
+
+    /**
+     * One destination, at most once per order: skip if it already succeeded, otherwise win the atomic claim (the loser of a race stands
+     * down), send, log, and give the claim back if the send failed so a retry can try again.
+     */
+    protected function sendOnce(Order $order, string $destination, string $eventName, string $orderCode, array $payload, callable $send): array
+    {
+        if ($this->logs->hasSuccessful($destination, $eventName, $orderCode, $orderCode)) {
+            $this->logs->duplicate($destination, $eventName, $orderCode, $order->id, $orderCode);
 
             return ['success' => true, 'duplicate' => true];
         }
 
-        $response = $this->ga4->send($payload);
+        if (! $this->claims->claimDestination($order, $destination)) {
+            return ['success' => false, 'in_progress' => true];
+        }
 
-        $this->logs->record(
-            'ga4',
-            'purchase',
-            $orderCode,
-            $order->id,
-            $orderCode,
-            $response['payload'] ?? $payload,
-            $response['status'] ?? null,
-            $response['body'] ?? null,
-            (bool) ($response['success'] ?? false),
-            $response['error'] ?? null
-        );
+        $success = false;
 
-        return $response;
+        try {
+            $response = $send($payload);
+            $success = (bool) ($response['success'] ?? false);
+
+            $this->logs->record(
+                $destination,
+                $eventName,
+                $orderCode,
+                $order->id,
+                $orderCode,
+                $response['payload'] ?? $payload,
+                $response['status'] ?? null,
+                $response['body'] ?? null,
+                $success,
+                $response['error'] ?? null
+            );
+
+            return $response;
+        } finally {
+            if (! $success) {
+                $this->claims->releaseDestination($order, $destination);
+            }
+        }
     }
 }

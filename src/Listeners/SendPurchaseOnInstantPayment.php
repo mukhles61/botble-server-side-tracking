@@ -5,11 +5,10 @@ namespace BotbleServerSideTracking\Plugin\Listeners;
 use Botble\Ecommerce\Events\OrderPlacedEvent;
 use Botble\Payment\Enums\PaymentStatusEnum;
 use BotbleServerSideTracking\Plugin\Services\PurchaseSender;
-use BotbleServerSideTracking\Plugin\Support\TrackingSettings;
 
 class SendPurchaseOnInstantPayment
 {
-    public function __construct(protected TrackingSettings $settings, protected PurchaseSender $sender)
+    public function __construct(protected PurchaseSender $sender)
     {
     }
 
@@ -32,10 +31,6 @@ class SendPurchaseOnInstantPayment
      */
     public function handle(OrderPlacedEvent $event): void
     {
-        if (! $this->settings->bool('purchase_on_payment_completed')) {
-            return;
-        }
-
         $order = $event->order;
         $payment = $order->payment;
 

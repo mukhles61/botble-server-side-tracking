@@ -44,16 +44,27 @@
                 ['ga4_send_non_purchase_server_events', 'Send non-purchase server GA4 events', 'checkbox', null, 'Also send PageView, ViewContent, AddToCart and InitiateCheckout to GA4 from the server.'],
             ],
         ],
-        'Purchase Protection' => [
+        'Server Purchase Protection' => [
             'icon' => 'ti ti-shield-check',
-            'description' => 'Controls when the server-side Purchase event fires.',
+            'description' => 'Controls when the SERVER-side Purchase (Meta Conversions API and GA4) is sent. A Purchase is never sent before payment is confirmed: the switches below only choose which additional condition qualifies, they can never replace a confirmed payment.',
             'fields' => [
-                ['disable_browser_purchase', 'Server-only Purchase (no browser Purchase)', 'checkbox', null, 'On (default): Purchase fires from the server only. Turn OFF to also hand the order-success page a browser Purchase whose event ID is the order code, the same ID the server Purchase uses, so Meta pairs the two copies. Requires the Google Tag Manager Meta Purchase tag (see docs/META-DEDUPLICATION.md).'],
-                ['purchase_on_payment_completed', 'Trigger Purchase on payment completed', 'checkbox', null, 'Fires when a payment record is marked completed.'],
-                ['purchase_on_order_processing', 'Trigger Purchase on order status processing', 'checkbox', null, 'Useful for COD stores that confirm orders manually.'],
-                ['purchase_on_order_completed', 'Trigger Purchase on order status completed', 'checkbox', null, null],
-                ['purchase_manual_only', 'Manual trigger only', 'checkbox', null, 'Never fire Purchase automatically — only via the testing tools or a log retry.'],
-                ['purchase_track_free_orders', 'Track free orders as Purchase events', 'checkbox', null, 'Off by default. Orders with a final amount of 0 (e.g. 100%-off coupons) either never create a Payment record, or create one that never gets confirmed since there\'s no payment to collect — either way the triggers above can\'t see them. Turn this on to send a Purchase event (value 0) for those orders anyway.'],
+                ['purchase_on_payment_completed', 'Trigger Purchase on payment completed', 'checkbox', null, 'Sends when the order\'s payment is confirmed (Payment status completed): an admin\'s Confirm payment, the courier delivered automation, or an instant gateway that confirms the charge itself. This is the normal trigger for COD.'],
+                ['purchase_on_order_processing', 'Trigger Purchase on order status processing', 'checkbox', null, 'An additional condition, not an override: the order must ALSO have a confirmed payment. It sends nothing while payment is pending.'],
+                ['purchase_on_order_completed', 'Trigger Purchase on order status completed', 'checkbox', null, 'An additional condition, not an override: the order must ALSO have a confirmed payment. It sends nothing while payment is pending.'],
+                ['purchase_manual_only', 'Manual trigger only', 'checkbox', null, 'Never send Purchase automatically. It can then only be re-sent from the Logs with Retry, and only for an order whose payment is confirmed. (The Send test Purchase tool below never sends a real Purchase.)'],
+                ['purchase_track_free_orders', 'Track free orders as Purchase events', 'checkbox', null, 'Off by default. An order with a final amount of 0 (e.g. a 100%-off coupon) has no payment to confirm, so this switch is the one explicit exception to the confirmed-payment rule: turn it on to send a Purchase (value 0) for such orders. With it off, a free order sends no server Purchase.'],
+            ],
+        ],
+        'Browser Purchase Protection' => [
+            'icon' => 'ti ti-browser-check',
+            'description' => 'Controls the BROWSER Purchase handed to the order-success page (Google Tag Manager Meta Purchase tag). It follows the same rule as the server: never before payment is confirmed. It has its own switches, so browser and server can differ, but both copies of one order carry the same event ID (the order code) so Meta pairs them.',
+            'fields' => [
+                ['disable_browser_purchase', 'Server-only Purchase (no browser Purchase)', 'checkbox', null, 'Master switch. ON = no browser Purchase at all, the server sends it. OFF = the order-success page may hand out ONE browser Purchase, when the switches below approve it. Needs the GTM Meta Purchase tag (docs/META-DEDUPLICATION.md).'],
+                ['browser_purchase_on_payment_completed', 'Trigger Browser Purchase on payment completed', 'checkbox', null, 'Approves the browser Purchase when the payment is confirmed at the moment the success page is shown: an instant gateway, or a customer who revisits their order-success link after an admin confirmed a COD payment. A COD customer who left before the confirmation cannot be reached from the server: the server Purchase covers that case, and no browser event is invented.'],
+                ['browser_purchase_on_order_processing', 'Trigger Browser Purchase on order status processing', 'checkbox', null, 'An additional condition, not an override: the payment must ALSO be confirmed.'],
+                ['browser_purchase_on_order_completed', 'Trigger Browser Purchase on order status completed', 'checkbox', null, 'An additional condition, not an override: the payment must ALSO be confirmed.'],
+                ['browser_purchase_manual_only', 'Manual Browser Purchase only', 'checkbox', null, 'Blocks the automatic browser Purchase. It is then only sent for an order you arm below, once, on the customer\'s next order-success page view, and only if the payment is confirmed.'],
+                ['browser_purchase_track_free_orders', 'Track free orders as Browser Purchase', 'checkbox', null, 'Off by default. The explicit exception for orders with a final amount of 0 (no payment to confirm). With it off, a free order sends no browser Purchase.'],
             ],
         ],
         'Browser Events' => [
@@ -77,7 +88,6 @@
                 ['secret_endpoint_token', 'Secret endpoint token', 'text', null, 'Required by the browser event endpoint. Auto-generated when left empty.'],
                 ['allowed_domains', 'Allowed domains', 'textarea', null, 'One domain per line (or comma separated). Requests from other origins are rejected.'],
                 ['require_json_post', 'Require JSON POST', 'checkbox', null, 'Rejects non-JSON requests to the event endpoint.'],
-                ['block_public_purchase', 'Block public Purchase requests', 'checkbox', null, 'Recommended. Purchase can then only originate from the server.'],
                 ['rate_limit_per_minute', 'Rate limit browser event endpoint', 'number', null, 'Maximum event requests per minute per visitor.'],
             ],
         ],
@@ -142,13 +152,28 @@
                             </div>
                         @endforeach
 
-                        @if ($title === 'Purchase Protection')
+                        @if ($title === 'Server Purchase Protection' || $title === 'Browser Purchase Protection')
                             <div class="col-md-6">
                                 <label class="form-check form-switch mb-0">
                                     <input class="form-check-input" type="checkbox" checked disabled>
-                                    <span class="form-check-label fw-medium">Prevent duplicate Purchase <span class="badge bg-success-lt ms-1">Always on</span></span>
+                                    <span class="form-check-label fw-medium">Prevent duplicate {{ $title === 'Browser Purchase Protection' ? 'Browser ' : '' }}Purchase <span class="badge bg-success-lt ms-1">Always on</span></span>
                                 </label>
-                                <div class="form-text mt-1">Built-in protection: each order can produce only one Purchase per platform. This cannot be disabled.</div>
+                                <div class="form-text mt-1">
+                                    @if ($title === 'Browser Purchase Protection')
+                                        Built-in protection: each order can hand out only one browser Purchase, ever. The claim is stored in the database, so reloading, back/forward or clearing the cache cannot repeat it. A late browser copy is never sent once Meta could no longer pair it with the server Purchase (48-hour deduplication window minus a 12-hour safety margin). This cannot be disabled.
+                                    @else
+                                        Built-in protection: each order can produce only one Purchase per platform, and Meta and GA4 are tracked separately (if one fails only that one is retried). This cannot be disabled.
+                                    @endif
+                                </div>
+                            </div>
+                        @endif
+                        @if ($title === 'Security')
+                            <div class="col-md-6">
+                                <label class="form-check form-switch mb-0">
+                                    <input class="form-check-input" type="checkbox" checked disabled>
+                                    <span class="form-check-label fw-medium">Block public Purchase requests <span class="badge bg-success-lt ms-1">Always on</span></span>
+                                </label>
+                                <div class="form-text mt-1">The browser event endpoint refuses Purchase (HTTP 403); a Purchase can only originate from the server. This cannot be disabled.</div>
                             </div>
                         @endif
                     </div>
@@ -188,7 +213,7 @@
                 </div>
                 <div class="col-md-6">
                     <div class="fw-medium mb-1">Purchase test</div>
-                    <div class="form-text mt-0 mb-2">Replays a real order as a Purchase event on Meta and GA4.</div>
+                    <div class="form-text mt-0 mb-2">Sends a TEST Purchase for an order to Meta Test Events. It works only while Meta Test Mode is ON, sends nothing to GA4, uses the event ID <code>test_&lt;order code&gt;</code> and never counts as, or blocks, the order's real Purchase.</div>
                     <form method="post" action="{{ route('botble-server-side-tracking.settings.test') }}">
                         @csrf
                         <input type="hidden" name="event_name" value="Purchase">
@@ -197,7 +222,16 @@
                             <input class="form-control" id="test_order_code" name="order_code" placeholder="Order code">
                             <button class="btn btn-primary" type="submit"><x-core::icon name="ti ti-send" /> Send test Purchase</button>
                         </div>
-                        <div class="form-text mt-1">Meta event_id and GA4 transaction_id use the order code. GA4 reports success as HTTP 204.</div>
+                        <div class="form-text mt-1">A real Purchase uses the order code as Meta event_id and GA4 transaction_id and is only sent for an order whose payment is confirmed (see Retry in the Logs).</div>
+                    </form>
+                    <div class="fw-medium mt-4 mb-1">Arm a browser Purchase</div>
+                    <div class="form-text mt-0 mb-2">For "Manual Browser Purchase only": approves ONE browser Purchase on the customer's next order-success page view. Refused unless the order's payment is confirmed.</div>
+                    <form method="post" action="{{ route('botble-server-side-tracking.settings.arm-browser-purchase') }}">
+                        @csrf
+                        <div class="input-group">
+                            <input class="form-control" name="order_code" placeholder="Order code" aria-label="Order code to arm">
+                            <button class="btn btn-outline-primary" type="submit"><x-core::icon name="ti ti-shield-check" /> Arm browser Purchase</button>
+                        </div>
                     </form>
                 </div>
             </div>

@@ -14,7 +14,9 @@
                             every confirmed add gets its own id -- there is no shared slot to overwrite.
       ViewContent,          minted by PageEvents (PHP) and handed to this script in pageEvents; core's own view_item /
       InitiateCheckout,     begin_checkout / purchase dataLayer events carry the same id.
-      Purchase
+      Purchase              A Purchase descriptor exists ONLY when Purchase Protection approved it (payment confirmed...) and its
+                            one-per-order claim was taken. Core pushes `purchase` only in the session that placed the order, so when
+                            core's push did not carry the id (push_datalayer) this script pushes it, once -- never both.
 
     GTM keeps every dataLayer key until something overwrites it, so an event_id left behind by one event would satisfy the
     "event_id is not empty" trigger of a LATER push that carries none (Botble's google-ads-conversion partial pushes a second,
@@ -288,6 +290,14 @@
         list.filter(isFreshBuyNow).forEach(trackBuyNow);
     }
 
+    function pushPurchase(pageEvent) {
+        var data = pageEvent.custom_data || {};
+
+        window.dataLayer = window.dataLayer || [];
+        window.dataLayer.push({ event: 'purchase', event_id: pageEvent.event_id, transaction_id: data.order_id, order_id: data.order_id, currency: data.currency, meta_value: data.value, content_ids: data.content_ids, contents: data.contents, content_type: data.content_type });
+        releaseMetaFields();
+    }
+
     function watchBuyNow() {
         var jq = window.jQuery;
 
@@ -331,6 +341,10 @@
 
         pageEvents.forEach(function (pageEvent) {
             emit(pageEvent.event_name, pageEvent.event_id, pageEvent.custom_data, undefined, pageEvent.server_copy);
+
+            if (pageEvent.event_name === 'Purchase' && pageEvent.push_datalayer && !manageMeta) {
+                pushPurchase(pageEvent);
+            }
         });
     }
 

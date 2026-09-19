@@ -4,11 +4,10 @@ namespace BotbleServerSideTracking\Plugin\Listeners;
 
 use Botble\Ecommerce\Events\OrderPlacedEvent;
 use BotbleServerSideTracking\Plugin\Services\PurchaseSender;
-use BotbleServerSideTracking\Plugin\Support\TrackingSettings;
 
 class SendPurchaseForFreeOrder
 {
-    public function __construct(protected TrackingSettings $settings, protected PurchaseSender $sender)
+    public function __construct(protected PurchaseSender $sender)
     {
     }
 
@@ -20,6 +19,8 @@ class SendPurchaseForFreeOrder
      * PaymentObserver nor SendPurchaseOnInstantPayment has anything to
      * observe. Off by default -- this is a deliberate opt-in, not a
      * "payment completed" trigger, since a $0 order was never actually paid.
+     * The server's "track free orders" switch is read by PurchaseEligibility,
+     * the one place every Purchase is decided, not here.
      *
      * Registered after SaveOrderTrackingPayload on the same event, same
      * reasoning as SendPurchaseOnInstantPayment: the TrackingPayload row
@@ -27,10 +28,6 @@ class SendPurchaseForFreeOrder
      */
     public function handle(OrderPlacedEvent $event): void
     {
-        if (! $this->settings->bool('purchase_track_free_orders')) {
-            return;
-        }
-
         $order = $event->order;
 
         if ((float) $order->amount != 0.0) {
