@@ -5,12 +5,16 @@ namespace BotbleServerSideTracking\Plugin\Tests\Feature;
 use Botble\Base\Supports\BaseTestCase;
 use Botble\Ecommerce\AdsTracking\GoogleTagManager;
 use Botble\Ecommerce\Models\Order;
+use BotbleServerSideTracking\Plugin\LicenseManager\Support\LicenseSettingsKeys;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use BotbleServerSideTracking\Plugin\Models\EventLog;
+use BotbleServerSideTracking\Plugin\Models\TrackingPayload;
+use Botble\Payment\Models\Payment;
 use Botble\Ecommerce\Models\Product;
 use BotbleServerSideTracking\Plugin\Services\PageEvents;
 use BotbleServerSideTracking\Plugin\Services\PayloadBuilder;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
@@ -31,6 +35,8 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 #[RunTestsInSeparateProcesses]
 class Ga4CheckoutContractTest extends BaseTestCase
 {
+    use DatabaseTransactions;
+
     protected array $jar = [];
 
     protected string $csrf = '';
@@ -42,6 +48,8 @@ class Ga4CheckoutContractTest extends BaseTestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        setting()->set(LicenseSettingsKeys::isActive('botble-server-side-tracking'), true);
 
         setting()->set([
             'botble_sst_enabled' => true,
@@ -226,7 +234,6 @@ class Ga4CheckoutContractTest extends BaseTestCase
 
         $product = $this->product();
         $order = $this->order();
-        $purchaseKey = 'botble_sst_browser_purchase_' . md5((string) $order->code);
         $currency = (string) get_application_currency()->title;
 
         $viewItem = $this->dataLayerEvent($this->visit($product->url), 'view_item');
@@ -237,10 +244,10 @@ class Ga4CheckoutContractTest extends BaseTestCase
         $checkoutReload = $this->dataLayerEvent($this->visit($url), 'begin_checkout');
         $checkoutChangedCart = $this->dataLayerEvent($this->visit($this->buyNow($product, 1)), 'begin_checkout');
 
-        Cache::forget($purchaseKey);
+        $this->resetBrowserClaim($order);
         $purchase = $this->renderPurchasePush($order);
         $purchaseRepeat = $this->renderPurchasePush($order);
-        Cache::forget($purchaseKey);
+        $this->resetBrowserClaim($order);
 
         $fixtures = [
             'pageView' => ['event' => 'page_view', 'event_id' => 'sst_PageView_1700000000000_abcd1234', 'currency' => $currency],
@@ -303,15 +310,33 @@ class Ga4CheckoutContractTest extends BaseTestCase
         return $product;
     }
 
+    /** a finished order whose payment is CONFIRMED: the only kind of order a Purchase may be built from */
     protected function order(): Order
     {
-        $order = Order::query()->where('is_finished', true)->whereNotNull('token')->with(['products'])->latest('id')->first();
+        $order = Order::query()
+            ->where('is_finished', true)
+            ->whereNotNull('token')
+            ->where('amount', '>', 0)
+            ->whereIn('payment_id', Payment::query()->where('status', 'completed')->select('id'))
+            ->with(['products'])
+            ->latest('id')
+            ->first();
 
         if (! $order) {
-            $this->markTestSkipped('No finished order to render.');
+            $this->markTestSkipped('No finished order with a confirmed payment to render.');
         }
 
+        // this order's real server Purchase (sent long ago) would make the deduplication-window rule refuse a browser copy; clear it
+        // for the test -- inside the transaction, so nothing is deleted for real
+        EventLog::query()->where('order_code', (string) $order->code)->delete();
+
         return $order;
+    }
+
+    /** the browser Purchase is claimed in the database (rolled back after each test); forget it to render the same order again */
+    protected function resetBrowserClaim(Order $order): void
+    {
+        TrackingPayload::query()->where('order_id', $order->getKey())->update(['browser_purchase_at' => null]);
     }
 
     /** one render of core's purchase dataLayer push -- does NOT reset the once-per-order cache */

@@ -6,7 +6,6 @@ use Botble\Ecommerce\Facades\Cart;
 use Botble\Ecommerce\Models\Order;
 use Botble\Ecommerce\Models\Product;
 use BotbleServerSideTracking\Plugin\Support\TrackingSettings;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 
@@ -38,8 +37,12 @@ class PageEvents
      */
     protected const META_KEYS = ['event_id', 'content_ids', 'contents', 'content_type', 'content_name', 'num_items', 'meta_value', 'order_id'];
 
-    public function __construct(protected TrackingSettings $settings, protected PayloadBuilder $builder)
-    {
+    public function __construct(
+        protected TrackingSettings $settings,
+        protected PayloadBuilder $builder,
+        protected PurchaseEligibility $eligibility,
+        protected PurchaseClaims $claims
+    ) {
     }
 
     public function enabled(): bool
@@ -119,25 +122,30 @@ class PageEvents
     }
 
     /**
-     * Order-success page. event_id is the order code, the id the server Purchase already uses, so the pair
-     * matches by construction. The browser copy is handed out once per order (the server copy is sent by the
-     * order observers, never through the browser endpoint).
+     * Order-success page. event_id is the order code, the id the server Purchase already uses, so the pair matches by construction.
+     * The server copy is sent by the order observers, never through the browser endpoint.
+     *
+     * The browser copy is subject to the SAME Purchase Protection as the server copy (PurchaseEligibility): while the payment is not
+     * confirmed, on a denied order, with the browser switch off, and so on, this page gets a blank Purchase -- the Meta keys are blanked
+     * rather than omitted, so GTM can never reuse an id an earlier push (the PageView) left behind. Only an approved render takes the
+     * durable once-per-order claim, so a pending / ineligible render never uses it up: the customer revisiting after the payment was
+     * confirmed still gets their one browser Purchase, and a reload, back/forward or a cache clear never gets a second one.
      */
     public function purchase(Order $order): void
     {
-        if (! $this->enabled() || $this->settings->bool('disable_browser_purchase') || $this->has('Purchase')) {
+        if (! $this->enabled() || $this->has('Purchase')) {
             return;
         }
 
         $code = (string) $order->code;
 
-        if ($code === '' || ! Cache::add('botble_sst_browser_purchase_' . md5($code), true, now()->addDays(30))) {
+        if ($code === '' || ! $this->eligibility->decide($order, PurchaseEligibility::CHANNEL_BROWSER)->allowed || ! $this->claims->claimBrowser($order)) {
             $this->remember('Purchase', null, [], false);
 
             return;
         }
 
-        $this->remember('Purchase', $code, $this->builder->purchaseCustomData($order), false);
+        $this->remember('Purchase', $code, $this->builder->purchaseCustomData($order), false, ['datalayer' => true]);
     }
 
     /**
@@ -178,6 +186,12 @@ class PageEvents
             }
         }
 
+        if ($name === 'Purchase') {
+            // core's own push now carries the id: the storefront script must not push a second id-bearing purchase (the GTM Purchase tag
+            // would fire twice). Without a core push (a customer revisiting in a new session has none) the script pushes it itself.
+            $this->remember('Purchase', $descriptor['event_id'], $descriptor['custom_data'], $descriptor['server_copy'], ['datalayer' => false]);
+        }
+
         return $data;
     }
 
@@ -207,15 +221,15 @@ class PageEvents
 
         return collect($this->events())
             ->filter(fn (array $descriptor) => (bool) $descriptor['event_id'])
-            ->map(fn (array $descriptor, string $name) => ['event_name' => $name] + $descriptor)
+            ->map(fn (array $descriptor, string $name) => ['event_name' => $name] + collect($descriptor)->except('datalayer')->all() + ($name === 'Purchase' ? ['push_datalayer' => (bool) ($descriptor['datalayer'] ?? true)] : []))
             ->values()
             ->all();
     }
 
-    protected function remember(string $name, ?string $eventId, array $customData, bool $serverCopy): void
+    protected function remember(string $name, ?string $eventId, array $customData, bool $serverCopy, array $extra = []): void
     {
         $events = $this->events();
-        $events[$name] = ['event_id' => $eventId, 'custom_data' => $customData, 'server_copy' => $serverCopy];
+        $events[$name] = ['event_id' => $eventId, 'custom_data' => $customData, 'server_copy' => $serverCopy] + $extra;
 
         request()->attributes->set(self::ATTRIBUTE, $events);
     }

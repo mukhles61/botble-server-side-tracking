@@ -39,13 +39,21 @@ class TrackingSettings
         'ga4_send_purchase' => true,
         'ga4_send_non_purchase_server_events' => false,
 
-        // Purchase logic
-        'disable_browser_purchase' => true,
+        // Purchase Protection -- server. Payment confirmed is ALWAYS required for an automatic Purchase (except a free order that
+        // 'track free orders' explicitly allows); these switches only choose which additional condition qualifies.
         'purchase_on_payment_completed' => true,
         'purchase_on_order_processing' => false,
         'purchase_on_order_completed' => false,
         'purchase_manual_only' => false,
         'purchase_track_free_orders' => false,
+
+        // Purchase Protection -- browser (same mandatory payment rule, separate switches). disable_browser_purchase is the master switch.
+        'disable_browser_purchase' => true,
+        'browser_purchase_on_payment_completed' => true,
+        'browser_purchase_on_order_processing' => false,
+        'browser_purchase_on_order_completed' => false,
+        'browser_purchase_manual_only' => false,
+        'browser_purchase_track_free_orders' => false,
 
         // Browser behavior
         'browser_inject_pixel_base' => true,
@@ -61,7 +69,6 @@ class TrackingSettings
         'secret_endpoint_token' => '',
         'allowed_domains' => '',
         'require_json_post' => true,
-        'block_public_purchase' => true,
         'rate_limit_per_minute' => 60,
     ];
 

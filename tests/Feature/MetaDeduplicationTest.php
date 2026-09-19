@@ -6,6 +6,11 @@ use Botble\Base\Supports\BaseTestCase;
 use Botble\Ecommerce\AdsTracking\FacebookPixel;
 use Botble\Ecommerce\AdsTracking\GoogleTagManager;
 use Botble\Ecommerce\Models\Order;
+use BotbleServerSideTracking\Plugin\LicenseManager\Support\LicenseSettingsKeys;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use BotbleServerSideTracking\Plugin\Models\EventLog;
+use BotbleServerSideTracking\Plugin\Models\TrackingPayload;
+use Botble\Payment\Models\Payment;
 use Botble\Ecommerce\Models\Product;
 use Botble\Ecommerce\Models\ProductCategory;
 use BotbleServerSideTracking\Plugin\Services\MetaCapiClient;
@@ -15,7 +20,6 @@ use BotbleServerSideTracking\Plugin\Support\TrackingSettings;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
@@ -29,6 +33,8 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 #[RunTestsInSeparateProcesses]
 class MetaDeduplicationTest extends BaseTestCase
 {
+    use DatabaseTransactions;
+
     /** cookie jar of the simulated browser: name => value exactly as the server issued it */
     protected array $jar = [];
 
@@ -41,6 +47,8 @@ class MetaDeduplicationTest extends BaseTestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        setting()->set(LicenseSettingsKeys::isActive('botble-server-side-tracking'), true);
 
         setting()->set([
             'botble_sst_enabled' => true,
@@ -205,11 +213,11 @@ class MetaDeduplicationTest extends BaseTestCase
     public function testPurchaseIsHandedToTheBrowserExactlyOncePerOrder(): void
     {
         $order = $this->order();
-        Cache::forget('botble_sst_browser_purchase_' . md5((string) $order->code));
+        $this->resetBrowserClaim($order);
 
         $first = $this->visit('/checkout/' . $order->token . '/success');
         $reload = $this->visit('/checkout/' . $order->token . '/success');
-        Cache::forget('botble_sst_browser_purchase_' . md5((string) $order->code));
+        $this->resetBrowserClaim($order);
 
         $this->assertSame(['Purchase'], array_column($this->pageEvents($first), 'event_name'));
         $this->assertSame($order->code, $this->pageEvents($first)[0]['event_id']);
@@ -223,7 +231,7 @@ class MetaDeduplicationTest extends BaseTestCase
         setting()->set('botble_sst_disable_browser_purchase', true);
 
         $order = $this->order();
-        Cache::forget('botble_sst_browser_purchase_' . md5((string) $order->code));
+        $this->resetBrowserClaim($order);
 
         $this->assertSame([], $this->pageEvents($this->visit('/checkout/' . $order->token . '/success')));
         $this->assertBlankMetaFields($this->purchasePush($order), 'server-only Purchase: the push carries no id for GTM to send');
@@ -421,7 +429,6 @@ class MetaDeduplicationTest extends BaseTestCase
 
         $product = $this->product();
         $order = $this->order();
-        $purchaseKey = 'botble_sst_browser_purchase_' . md5((string) $order->code);
 
         // ViewContent: the real product page
         $page = $this->visit($product->url);
@@ -437,10 +444,10 @@ class MetaDeduplicationTest extends BaseTestCase
         $checkout = $this->pageEvents($first)[0];
 
         // Purchase: what core renders for the order (first time, then after the browser copy was handed out)
-        Cache::forget($purchaseKey);
+        $this->resetBrowserClaim($order);
         $purchase = $this->renderPurchasePush($order);
         $purchaseRepeat = $this->renderPurchasePush($order);
-        Cache::forget($purchaseKey);
+        $this->resetBrowserClaim($order);
         $serverPurchase = app(PayloadBuilder::class)->fromOrder($order)['meta'];
 
         $fixtures = [
@@ -485,15 +492,33 @@ class MetaDeduplicationTest extends BaseTestCase
         return $product;
     }
 
+    /** a finished order whose payment is CONFIRMED: the only kind of order a Purchase may be built from */
     protected function order(): Order
     {
-        $order = Order::query()->where('is_finished', true)->whereNotNull('token')->with(['products'])->latest('id')->first();
+        $order = Order::query()
+            ->where('is_finished', true)
+            ->whereNotNull('token')
+            ->where('amount', '>', 0)
+            ->whereIn('payment_id', Payment::query()->where('status', 'completed')->select('id'))
+            ->with(['products'])
+            ->latest('id')
+            ->first();
 
         if (! $order) {
-            $this->markTestSkipped('No finished order to render.');
+            $this->markTestSkipped('No finished order with a confirmed payment to render.');
         }
 
+        // this order's real server Purchase (sent long ago) would make the deduplication-window rule refuse a browser copy; clear it
+        // for the test -- inside the transaction, so nothing is deleted for real
+        EventLog::query()->where('order_code', (string) $order->code)->delete();
+
         return $order;
+    }
+
+    /** the browser Purchase is claimed in the database (rolled back after each test); forget it to render the same order again */
+    protected function resetBrowserClaim(Order $order): void
+    {
+        TrackingPayload::query()->where('order_id', $order->getKey())->update(['browser_purchase_at' => null]);
     }
 
     protected function browserEventRequest(string $name, string $eventId, array $customData, array $cookies, array $extra = []): Request
@@ -509,11 +534,11 @@ class MetaDeduplicationTest extends BaseTestCase
     /** the core dataLayer purchase push, as the thank-you page would render it (session flag present) */
     protected function purchasePush(Order $order): array
     {
-        Cache::forget('botble_sst_browser_purchase_' . md5((string) $order->code));
+        $this->resetBrowserClaim($order);
 
         $push = $this->renderPurchasePush($order);
 
-        Cache::forget('botble_sst_browser_purchase_' . md5((string) $order->code));
+        $this->resetBrowserClaim($order);
 
         return $push;
     }

@@ -101,7 +101,7 @@ Recommended staging settings:
 
 The plugin does not send Purchase when an order is merely placed. It saves a pending attribution payload first. By default, Purchase is sent only when the payment status becomes completed. This prevents unpaid COD orders and fake checkout submissions from being counted as paid purchases.
 
-Order processing and order completed triggers are available as settings, but should remain OFF unless the store intentionally wants those statuses to send Purchase.
+Order processing and order completed triggers are available as settings, but should remain OFF unless the store intentionally wants those statuses to send Purchase. They are additional conditions only: a Purchase is never sent, by the server or the browser, while the payment is still pending. The browser Purchase has its own *Browser Purchase Protection* settings and follows the same rule. See `docs/META-DEDUPLICATION.md`, section Purchase Protection.
 
 ## Event Flow
 
