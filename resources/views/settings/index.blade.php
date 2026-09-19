@@ -48,7 +48,7 @@
             'icon' => 'ti ti-shield-check',
             'description' => 'Controls when the server-side Purchase event fires.',
             'fields' => [
-                ['disable_browser_purchase', 'Disable browser Purchase', 'checkbox', null, 'Recommended. Purchase fires from the server only, so browser-side duplicates are impossible.'],
+                ['disable_browser_purchase', 'Server-only Purchase (no browser Purchase)', 'checkbox', null, 'On (default): Purchase fires from the server only. Turn OFF to also hand the order-success page a browser Purchase whose event ID is the order code, the same ID the server Purchase uses, so Meta pairs the two copies. Requires the Google Tag Manager Meta Purchase tag (see docs/META-DEDUPLICATION.md).'],
                 ['purchase_on_payment_completed', 'Trigger Purchase on payment completed', 'checkbox', null, 'Fires when a payment record is marked completed.'],
                 ['purchase_on_order_processing', 'Trigger Purchase on order status processing', 'checkbox', null, 'Useful for COD stores that confirm orders manually.'],
                 ['purchase_on_order_completed', 'Trigger Purchase on order status completed', 'checkbox', null, null],
@@ -66,6 +66,7 @@
                 ['browser_send_server_copy', 'Send server copy for retargeting events', 'checkbox', null, 'Mirrors browser events through the Conversions API for better match quality.'],
                 ['browser_plugin_manage_meta', 'Let plugin manage Meta Pixel events', 'checkbox', null, 'Turn off if another integration already fires Meta Pixel events, to avoid double counting.'],
                 ['dedupe_gtm_loader', 'Prevent duplicate GTM loader', 'checkbox', null, 'Botble prints the Google Tag Manager loader twice on the checkout and order-success pages, which makes every GTM tag (GA4, Meta, Clarity…) fire twice. When on, the repeated loader is removed from the page output; the begin_checkout / purchase data layer pushes are kept. Other pages are not affected. Turn off only to restore Botble\'s default output.'],
+                ['strip_native_meta_pixel', 'Google Tag Manager owns the browser Meta Pixel', 'checkbox', null, 'Removes the native Facebook Pixel code Botble prints from Ecommerce > Settings > Marketing (its base code runs a PageView with no event ID next to the GTM Meta tag, so Meta cannot pair it with the server copy). Turn on only when your GTM container fires the Meta Pixel tags; leave off if the native Pixel is your only browser Pixel.'],
             ],
         ],
         'Security' => [

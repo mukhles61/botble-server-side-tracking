@@ -1,0 +1,119 @@
+'use strict';
+
+/*
+ * Runs the JavaScript of every Meta tag in docs/gtm/meta-dedup-container.json against the plugin's real output and proves the
+ * browser fbq call and the server copy carry the same event_name and the same event_id, with equal payload.
+ *
+ * What is real: the tag JavaScript (executed verbatim), the dataLayer events (PageView / AddToCart are produced by the real
+ * storefront script; view_item / begin_checkout / purchase are the exact pushes Botble rendered in tests/Feature/
+ * MetaDeduplicationTest.php) and the server payload the plugin would post.
+ * What is EMULATED: Google Tag Manager itself. A tiny evaluator applies the two trigger filter kinds the fragment uses
+ * (Custom Event name, Match RegEx on the event_id variable) and substitutes {{variables}} as JavaScript literals, the way GTM
+ * does inside Custom HTML. It does not prove GTM's own trigger engine -- preview the container in GTM before publishing.
+ *
+ * usage: node gtm-tags.test.js <fixtures.json> <dir with manage-off.js>
+ */
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { makeEnv, button } = require('./harness');
+
+const fixtures = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const OFF = path.join(process.argv[3], 'manage-off.js');
+const container = JSON.parse(fs.readFileSync(path.join(__dirname, '../../docs/gtm/meta-dedup-container.json'), 'utf8')).containerVersion;
+const READY = { cookies: { _fbp: 'fb.1.1700000000000.111' } };
+let passed = 0;
+let failed = 0;
+
+function t(name, condition, detail) {
+    if (condition) { passed++; console.log('PASS ' + name); } else { failed++; console.log('FAIL ' + name + '  -> ' + JSON.stringify(detail)); }
+}
+
+const variableKey = {};
+container.variable.forEach((variable) => { variableKey[variable.name] = variable.parameter.find((p) => p.key === 'name').value; });
+
+function matches(trigger, event) {
+    const eventName = trigger.customEventFilter[0].parameter[1].value;
+
+    if (event.event !== eventName) return false;
+
+    return (trigger.filter || []).every((filter) => {
+        const variable = filter.parameter[0].value.replace(/^\{\{|\}\}$/g, '');
+        const value = event[variableKey[variable]];
+
+        return filter.type === 'MATCH_REGEX' ? new RegExp(filter.parameter[1].value).test(value === undefined ? '' : String(value)) : false;
+    });
+}
+
+/* the fbq('track') calls the container's tags make for one dataLayer event */
+function fire(event) {
+    const calls = [];
+
+    container.trigger.filter((trigger) => matches(trigger, event)).forEach((trigger) => {
+        container.tag.filter((tag) => tag.firingTriggerId.includes(trigger.triggerId)).forEach((tag) => {
+            const html = tag.parameter.find((p) => p.key === 'html').value;
+            const code = html.replace(/<\/?script>/g, '').replace(/\{\{([^}]+)\}\}/g, (all, name) => {
+                const literal = JSON.stringify(event[variableKey[name]]);
+
+                return literal === undefined ? 'undefined' : literal;
+            });
+
+            vm.runInNewContext(code, { fbq: (...args) => calls.push({ tag: tag.name, args }), window: { fbq: true }, Number, String });
+        });
+    });
+
+    return calls.map((call) => ({ tag: call.tag, name: call.args[1], params: call.args[2], eventID: call.args[3] && call.args[3].eventID }));
+}
+
+/* PageView and AddToCart: real storefront script output */
+{
+    const env = makeEnv(OFF, Object.assign({ href: 'https://shop.test/products/a' }, READY));
+    const view = env.pushes.filter((p) => p.event === 'page_view');
+    const server = env.beacons.filter((b) => b.event_name === 'PageView');
+    const calls = fire(view[0]);
+
+    t('G1 page_view: exactly one Meta - PageView tag fires', calls.length === 1 && calls[0].tag === 'SST Meta - PageView' && calls[0].name === 'PageView', calls);
+    t('G2 PageView: browser eventID === server event_id (exact) and same event_name', calls[0].eventID === server[0].event_id && calls[0].name === server[0].event_name, { browser: calls[0].eventID, server: server[0].event_id });
+
+    const fields = env.track(button({ formId: 16 }), { item_id: 'SKU', quantity: 3, price: 340 });
+    const addToCartServer = env.beacons.filter((b) => b.event_name === 'AddToCart');
+    t('G3 the new tags never fire on add_to_cart (the existing Meta AddToCart tag owns it)', fire(Object.assign({ event: 'add_to_cart' }, fields)).length === 0);
+    t('G4 the event_id the existing AddToCart tag reads equals the server copy, exactly one server AddToCart', addToCartServer.length === 1 && fields.event_id === addToCartServer[0].event_id, { fields, addToCartServer });
+
+    /* the Meta AddToCart tag published today in GTM (container version 6), verbatim, run against the push the plugin now emits */
+    const published = '(function(){var a={{content_ids}},c={{contents}},d={{value}},e={{currency}},b={{event_id}};window.fbq&&b&&a&&fbq("track","AddToCart",{content_ids:a,content_type:"product",contents:c,value:Number(d)||0,currency:e||"BDT"},{eventID:String(b)})})();';
+    const push = Object.assign({ event: 'add_to_cart', currency: 'USD', value: 1020, items: [{ item_id: 'SKU', quantity: 3, price: 340 }] }, fields);
+    const published_calls = [];
+    vm.runInNewContext(published.replace(/\{\{([^}]+)\}\}/g, (all, name) => JSON.stringify(push[name]) || 'undefined'), { fbq: (...args) => published_calls.push(args), window: { fbq: true }, Number, String });
+
+    t('G16 the published v6 Meta AddToCart tag still fires exactly once on the new push, with eventID === the server event_id', published_calls.length === 1 && published_calls[0][1] === 'AddToCart' && published_calls[0][3].eventID === addToCartServer[0].event_id, published_calls);
+    t('G17 and its payload equals the server custom_data (content_ids, contents, value, currency)', JSON.stringify(published_calls[0][2].content_ids) === JSON.stringify(addToCartServer[0].custom_data.content_ids) && JSON.stringify(published_calls[0][2].contents) === JSON.stringify(addToCartServer[0].custom_data.contents) && published_calls[0][2].value === addToCartServer[0].custom_data.value && published_calls[0][2].currency === addToCartServer[0].custom_data.currency, { browser: published_calls[0][2], server: addToCartServer[0].custom_data });
+}
+
+/* view_item / begin_checkout / purchase: the pushes Botble rendered, from the PHP test */
+for (const [label, key, name, keys] of [
+    ['ViewContent', 'viewContent', 'view_item', ['content_ids', 'contents', 'content_name', 'currency']],
+    ['InitiateCheckout', 'initiateCheckout', 'begin_checkout', ['content_ids', 'contents', 'num_items', 'currency']],
+    ['Purchase', 'purchase', 'purchase', ['content_ids', 'contents', 'order_id', 'currency']],
+]) {
+    const { push, descriptor, suppressedPush } = fixtures[key];
+    const calls = fire(Object.assign({ event: name }, push));
+    const server = descriptor;
+
+    t('G5 ' + label + ': exactly one Meta tag fires for the enriched push', calls.length === 1 && calls[0].tag === 'SST Meta - ' + label, calls);
+    t('G6 ' + label + ': same event_name on both sides', calls[0].name === label && server.event_name === label);
+    t('G7 ' + label + ': browser eventID === server event_id (exact string)', calls[0].eventID === server.event_id && calls[0].eventID === push.event_id, { browser: calls[0].eventID, server: server.event_id });
+    t('G8 ' + label + ': browser payload equals the server custom_data (ids, contents, currency...)', keys.every((k) => JSON.stringify(calls[0].params[k]) === JSON.stringify(server.custom_data[k])), { browser: calls[0].params, server: server.custom_data });
+    t('G9 ' + label + ': browser value === server value', calls[0].params.value === Number(server.custom_data.value), { browser: calls[0].params.value, server: server.custom_data.value });
+    t('G10 ' + label + ': a repeat visit (push without event_id) fires no Meta tag', fire(Object.assign({ event: name }, suppressedPush)).length === 0);
+}
+
+t('G11 the theme\'s bare purchase push (no event_id, GA4 "ecommerce" object) does not fire Meta - Purchase', fire({ event: 'purchase', ecommerce: { transaction_id: '#1' } }).length === 0);
+t('G12 unrelated events fire nothing', fire({ event: 'gtm.js' }).length === 0 && fire({ event: 'view_item_list' }).length === 0);
+t('G13 the fragment has 4 tags, 4 triggers, 9 variables and no AddToCart tag (the existing one keeps working)', container.tag.length === 4 && container.trigger.length === 4 && container.variable.length === 9 && !container.tag.some((tag) => /AddToCart/.test(tag.name)));
+t('G14 every trigger id referenced by a tag exists', container.tag.every((tag) => tag.firingTriggerId.every((id) => container.trigger.some((trigger) => trigger.triggerId === id))));
+t('G15 no hard-coded pixel id / currency / container id in any tag', !container.tag.some((tag) => /\b\d{15}\b|BDT|GTM-[A-Z0-9]{6,}/.test(JSON.stringify(tag))) );
+
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);

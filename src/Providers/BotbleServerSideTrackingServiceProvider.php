@@ -8,6 +8,7 @@ use Botble\Base\Supports\ServiceProvider;
 use Botble\Base\Traits\LoadAndPublishDataTrait;
 use Botble\Ecommerce\Events\OrderPlacedEvent;
 use Botble\Ecommerce\Models\Order;
+use Botble\Ecommerce\Models\Product;
 use Botble\Payment\Models\Payment;
 use Botble\Theme\Facades\Theme;
 use BotbleServerSideTracking\Plugin\Console\Commands\LicenseManagerVerifyCommand;
@@ -19,8 +20,11 @@ use BotbleServerSideTracking\Plugin\Observers\OrderObserver;
 use BotbleServerSideTracking\Plugin\Observers\PaymentObserver;
 use BotbleServerSideTracking\Plugin\Services\FrontendScriptRenderer;
 use BotbleServerSideTracking\Plugin\Services\GtmLoaderDeduplicator;
+use BotbleServerSideTracking\Plugin\Services\NativeMetaPixelSuppressor;
+use BotbleServerSideTracking\Plugin\Services\PageEvents;
 use BotbleServerSideTracking\Plugin\Services\ProductViewsPanelRenderer;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Support\Facades\Event;
 
@@ -35,6 +39,16 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
         }
 
         VerifyCsrfToken::except('botble-server-side-tracking/event');
+
+        // Meta's pixel and Google Analytics write these cookies from JavaScript, in the clear. Laravel's
+        // EncryptCookies drops any cookie it cannot decrypt, so $request->cookie() returned null for them and
+        // no server event ever carried fbp / fbc / _ga.
+        EncryptCookies::except(['_fbp', '_fbc', '_ga']);
+
+        // Meta's pixel and Google Analytics write these cookies from JavaScript, in the clear. Laravel's
+        // EncryptCookies drops any cookie it cannot decrypt, so ->cookie() returned null for them and
+        // no server event ever carried fbp / fbc / _ga.
+        EncryptCookies::except(['_fbp', '_fbc', '_ga']);
 
         $this
             ->setNamespace('plugins/botble-server-side-tracking')
@@ -143,6 +157,39 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
             'ecommerce_checkout_footer',
             fn (?string $html): ?string => app(GtmLoaderDeduplicator::class)->removeLoaderRepeatedByFooter($html),
             GtmLoaderDeduplicator::PRIORITY
+        );
+
+        // GTM is the browser Meta owner: drop Botble's native Pixel copy (opt-in, see NativeMetaPixelSuppressor).
+        add_filter(
+            array_filter([defined('THEME_FRONT_HEADER') ? THEME_FRONT_HEADER : null, 'ecommerce_checkout_header']),
+            fn (?string $html): ?string => app(NativeMetaPixelSuppressor::class)->stripHeader($html),
+            NativeMetaPixelSuppressor::PRIORITY
+        );
+
+        add_filter(
+            array_filter([defined('THEME_FRONT_FOOTER') ? THEME_FRONT_FOOTER : null, 'ecommerce_checkout_footer']),
+            fn (?string $html): ?string => app(NativeMetaPixelSuppressor::class)->stripFooter($html),
+            NativeMetaPixelSuppressor::PRIORITY
+        );
+
+        // One canonical event_id per ViewContent / InitiateCheckout / Purchase, shared by the dataLayer event
+        // (GTM Meta tag) and the server copy. See PageEvents.
+        add_action(
+            BASE_ACTION_PUBLIC_RENDER_SINGLE,
+            function ($screen, $object): void {
+                if ($screen === PRODUCT_MODULE_SCREEN_NAME && $object instanceof Product) {
+                    app(PageEvents::class)->viewContent($object);
+                }
+            },
+            20,
+            2
+        );
+
+        add_filter(
+            'ecommerce.google_tag_manager.push_event',
+            fn ($data, $event) => app(PageEvents::class)->enrichDataLayer((array) $data, (string) $event),
+            20,
+            2
         );
     }
 

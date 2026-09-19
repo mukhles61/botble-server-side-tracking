@@ -54,6 +54,7 @@ class TrackingSettings
         'browser_send_server_copy' => true,
         'browser_plugin_manage_meta' => true,
         'dedupe_gtm_loader' => true,
+        'strip_native_meta_pixel' => false,
 
         // Security
         'secret_endpoint_token' => '',

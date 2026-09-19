@@ -1,3 +1,26 @@
+{{--
+    Storefront half of the Meta browser + server pairing.
+
+    ONE user action -> ONE event_id -> the same event_name on both halves:
+      browser -- a dataLayer event carrying event_id (GTM's Meta tag passes it as fbq's eventID), or fbq directly
+                 when "Let plugin manage Meta Pixel events" is on;
+      server  -- a beacon to the browser-event endpoint, which forwards it to the Conversions API unchanged.
+
+    Where each id comes from:
+      PageView              minted here (page_view dataLayer event).
+      AddToCart             minted here, at the moment the server CONFIRMS the add: ecommerce.cart.added for a normal
+                            add (via window.botbleSst.trackAddToCart, called by the gtm-script override) or the
+                            queued response of a Buy Now (see rememberBuyNow). A failed add produces nothing, and
+                            every confirmed add gets its own id -- there is no shared slot to overwrite.
+      ViewContent,          minted by PageEvents (PHP) and handed to this script in pageEvents; core's own view_item /
+      InitiateCheckout,     begin_checkout / purchase dataLayer events carry the same id.
+      Purchase
+
+    RULES FOR EDITING THE JS BELOW (Botble's optimize package deletes every newline from the page):
+      1. No `//` line comments inside <script> -- the first one would comment out the rest of the script.
+      2. End every statement with a semicolon.
+      3. After any change render the script and run `node --check` on it.
+--}}
 <script>
 (function () {
     if (window.botbleSstLoaded) return;
@@ -8,11 +31,15 @@
     var manageMeta = {{ $manageMeta ? 'true' : 'false' }};
     var addEventId = {{ $addEventId ? 'true' : 'false' }};
     var storeCurrency = @json($currency);
+    var pageEvents = @json($pageEvents);
     var pendingKey = 'botble_sst_pending_add_to_cart';
     var pendingMaxAge = 600000;
+    var metaCookieMaxWait = 1500;
+    var metaCookiePoll = 100;
     var cartAddedCount = 0;
-    var clickTracked = false;
-    var recent = {};
+    var serverQueue = [];
+    var serverQueueTimer = null;
+    var serverQueueSince = 0;
 
     @if ($injectPixel)
     if (!window.fbq) {
@@ -29,65 +56,47 @@
         return 'sst_' + name + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
     }
 
-    function money(value) {
-        var parsed = parseFloat(String(value || '').replace(/[^\d.]/g, ''));
-        return isNaN(parsed) ? undefined : parsed;
+    function cookie(name) {
+        try {
+            var match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+
+            return match ? decodeURIComponent(match[1]) : '';
+        } catch (error) {
+            return '';
+        }
     }
 
-    function currency() {
-        return document.querySelector('meta[property="product:price:currency"]')?.content || 'BDT';
-    }
+    function gtmPresent() {
+        var layer = window.dataLayer;
 
-    function pageData() {
-        var productId = document.querySelector('[data-product-id]')?.getAttribute('data-product-id')
-            || document.querySelector('[name="id"], [name="product_id"]')?.value;
-        var title = document.querySelector('meta[property="og:title"]')?.content || document.title;
-        var price = document.querySelector('meta[property="product:price:amount"]')?.content
-            || document.querySelector('[data-product-price]')?.getAttribute('data-product-price');
+        if (!layer || !layer.length) return false;
 
-        return {
-            content_ids: productId ? [String(productId)] : [],
-            content_name: title,
-            content_type: 'product',
-            contents: productId ? [{ id: String(productId), quantity: 1, item_price: money(price) }] : [],
-            currency: currency(),
-            value: money(price)
-        };
-    }
-
-    function send(name, data, sourceUrl, distinct) {
-        if (name === 'Purchase') return;
-
-        var key = name + ':' + location.href + ':' + JSON.stringify(data || {});
-        var now = Date.now();
-        if (!distinct && recent[key] && now - recent[key] < 1500) return;
-        recent[key] = now;
-
-        var eventId = addEventId ? id(name) : undefined;
-        var pixelOptions = eventId ? { eventID: eventId } : undefined;
-
-        if (eventId) {
-            window.botbleSstEventIds = window.botbleSstEventIds || {};
-            window.botbleSstEventIds[name] = {
-                id: eventId,
-                at: now,
-                content_ids: data && data.content_ids ? data.content_ids.slice() : [],
-                contents: data && data.contents ? JSON.parse(JSON.stringify(data.contents)) : []
-            };
+        for (var index = 0; index < layer.length; index++) {
+            if (layer[index] && layer[index].event === 'gtm.js') return true;
         }
 
-        if (manageMeta && typeof fbq === 'function') {
-            fbq('track', name, data || {}, pixelOptions);
+        return false;
+    }
+
+    function waitingForMetaCookies() {
+        var hasClickId = /[?&]fbclid=/.test(location.search);
+
+        if (cookie('_fbp')) {
+            return hasClickId && !cookie('_fbc');
         }
 
-        if (!sendServerCopy || !eventId) return;
+        return manageMeta || typeof window.fbq === 'function' || gtmPresent();
+    }
 
-        var payload = JSON.stringify({
-            event_name: name,
-            event_id: eventId,
-            source_url: sourceUrl || location.href,
-            custom_data: data || {}
-        });
+    function postServerCopy(item) {
+        var body = { event_name: item.name, event_id: item.id, source_url: item.sourceUrl || location.href, custom_data: item.data || {} };
+        var fbp = cookie('_fbp');
+        var fbc = cookie('_fbc');
+
+        if (fbp) body.fbp = fbp;
+        if (fbc) body.fbc = fbc;
+
+        var payload = JSON.stringify(body);
 
         if (navigator.sendBeacon) {
             var blob = new Blob([payload], { type: 'application/json' });
@@ -102,6 +111,95 @@
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }
         }).catch(function () {});
     }
+
+    function flushServerQueue() {
+        if (serverQueueTimer) {
+            clearTimeout(serverQueueTimer);
+            serverQueueTimer = null;
+        }
+
+        serverQueue.splice(0).forEach(postServerCopy);
+    }
+
+    function waitForMetaCookies() {
+        if (!waitingForMetaCookies() || Date.now() - serverQueueSince >= metaCookieMaxWait) {
+            flushServerQueue();
+
+            return;
+        }
+
+        serverQueueTimer = setTimeout(waitForMetaCookies, metaCookiePoll);
+    }
+
+    function queueServerCopy(item) {
+        serverQueue.push(item);
+
+        if (serverQueueTimer) return;
+
+        if (document.visibilityState === 'hidden') {
+            flushServerQueue();
+
+            return;
+        }
+
+        serverQueueSince = Date.now();
+        waitForMetaCookies();
+    }
+
+    function emit(name, eventId, data, sourceUrl, serverCopy) {
+        if (manageMeta && typeof fbq === 'function') {
+            fbq('track', name, data || {}, eventId ? { eventID: eventId } : undefined);
+        }
+
+        if (!eventId) return null;
+
+        if (serverCopy && sendServerCopy) {
+            queueServerCopy({ name: name, id: eventId, sourceUrl: sourceUrl, data: data });
+        }
+
+        return { id: eventId, content_ids: data && data.content_ids ? data.content_ids : [], contents: data && data.contents ? data.contents : [], value: data ? data.value : undefined };
+    }
+
+    function record(name, data, sourceUrl) {
+        return emit(name, addEventId ? id(name) : undefined, data, sourceUrl, true);
+    }
+
+    function metaFields(recorded) {
+        return { event_id: recorded.id, content_ids: recorded.content_ids, contents: recorded.contents, content_type: 'product', meta_value: recorded.value };
+    }
+
+    function requestedProductId(element) {
+        var node = element && element.jquery ? element[0] : element;
+
+        if (!node || !node.getAttribute) return '';
+
+        var form = node.closest ? node.closest('form') : null;
+        var field = form ? form.querySelector('[name="id"]') : null;
+        var value = node.getAttribute('data-id') || (field ? field.value : '');
+
+        return value ? String(value) : '';
+    }
+
+    function trackAddedItem(contentId, item, sourceUrl) {
+        var quantity = parseInt(item.quantity, 10) || 1;
+        var value = (parseFloat(item.price) || 0) * quantity;
+        var data = { content_type: 'product', content_ids: [], contents: [], currency: storeCurrency, value: value };
+
+        if (contentId) {
+            data.content_ids = [contentId];
+            data.contents = [{ id: contentId, quantity: quantity }];
+        }
+
+        var recorded = record('AddToCart', data, sourceUrl);
+
+        return recorded ? metaFields(recorded) : null;
+    }
+
+    window.botbleSst = {
+        trackAddToCart: function (element, item) {
+            return trackAddedItem(requestedProductId(element), item);
+        }
+    };
 
     function readPendingBuyNows() {
         try {
@@ -140,25 +238,12 @@
     function trackBuyNow(pending) {
         var quantity = parseInt(pending.item.quantity, 10) || 1;
         var value = (parseFloat(pending.item.price) || 0) * quantity;
-        var data = { content_type: 'product', content_ids: [], contents: [], currency: storeCurrency, value: value };
-
-        if (pending.contentId) {
-            data.content_ids = [pending.contentId];
-            data.contents = [{ id: pending.contentId, quantity: quantity }];
-        }
-
-        var before = window.botbleSstEventIds && window.botbleSstEventIds.AddToCart;
-        send('AddToCart', data, pending.sourceUrl, true);
-        var after = window.botbleSstEventIds && window.botbleSstEventIds.AddToCart;
-
         var push = { event: 'add_to_cart', currency: storeCurrency, value: value, items: [pending.item] };
+        var fields = trackAddedItem(pending.contentId, pending.item, pending.sourceUrl);
 
-        if (after && after !== before) {
-            push.event_id = after.id;
-
-            if (after.content_ids.length) {
-                push.content_ids = after.content_ids;
-                push.contents = after.contents;
+        if (fields) {
+            for (var key in fields) {
+                push[key] = fields[key];
             }
         }
 
@@ -189,13 +274,12 @@
 
         jq(document).ajaxSend(function (event, xhr) {
             xhr.sstCartAddedCount = cartAddedCount;
-            xhr.sstClickTracked = clickTracked;
         });
 
         jq(document).ajaxSuccess(function (event, xhr, settings) {
             var response = xhr.responseJSON;
 
-            if (!/cart\/add-to-cart/.test(settings.url || '') || xhr.sstCartAddedCount !== cartAddedCount || xhr.sstClickTracked) return;
+            if (!/cart\/add-to-cart/.test(settings.url || '') || xhr.sstCartAddedCount !== cartAddedCount) return;
 
             if (response && !response.error && response.data && response.data.next_url && isCartItem(response.data.extra_data)) {
                 rememberBuyNow(settings, response);
@@ -205,12 +289,23 @@
 
     trackRememberedBuyNows();
 
-    function isProductPage() {
-        return !!document.querySelector('[data-product-id], form.cart-form, form[action*="cart"] [name="id"], meta[property="product:price:amount"]');
-    }
+    function boot() {
+        if (window.jQuery) {
+            watchBuyNow();
+        } else {
+            window.addEventListener('load', watchBuyNow);
+        }
 
-    function isCheckoutPage() {
-        return /checkout/i.test(location.pathname) || !!document.querySelector('form.checkout-form');
+        var view = record('PageView', {});
+
+        if (view) {
+            window.dataLayer = window.dataLayer || [];
+            window.dataLayer.push({ event: 'page_view', event_id: view.id, currency: storeCurrency });
+        }
+
+        pageEvents.forEach(function (pageEvent) {
+            emit(pageEvent.event_name, pageEvent.event_id, pageEvent.custom_data, undefined, pageEvent.server_copy);
+        });
     }
 
     if (document.readyState === 'loading') {
@@ -219,50 +314,9 @@
         boot();
     }
 
-    function boot() {
-        if (window.jQuery) {
-            watchBuyNow();
-        } else {
-            window.addEventListener('load', watchBuyNow);
-        }
-
-        send('PageView', {});
-
-        if (isProductPage()) {
-            send('ViewContent', pageData());
-        }
-
-        if (isCheckoutPage()) {
-            var checkoutData = pageData();
-            checkoutData.num_items = document.querySelectorAll('.cart-item, [data-cart-item], .checkout-product').length || undefined;
-            send('InitiateCheckout', checkoutData);
-        }
-
-        document.addEventListener('click', function (event) {
-            var button = event.target.closest('[data-bb-toggle="add-to-cart"], [data-add-to-cart], .add-to-cart, button[name="add-to-cart"], a[href*="cart/add"]');
-            if (!button) return;
-
-            var data = pageData();
-            var form = button.closest('form');
-            var clickedId = button.getAttribute('data-id') || form?.querySelector('[name="id"]')?.value;
-
-            var otherProduct = !!clickedId && String(clickedId) !== (data.content_ids || [])[0];
-
-            if (otherProduct) {
-                data.content_ids = [String(clickedId)];
-                data.contents = [{ id: String(clickedId), quantity: 1 }];
-                delete data.content_name;
-                delete data.value;
-            }
-
-            var qtyInput = (form || button.closest('tr'))?.querySelector('[name="qty"], [name="quantity"]')
-                || (otherProduct ? null : document.querySelector('[name="qty"], [name="quantity"]'));
-            var qty = qtyInput?.value || 1;
-            if (data.contents && data.contents[0]) data.contents[0].quantity = parseInt(qty, 10) || 1;
-            clickTracked = true;
-            setTimeout(function () { clickTracked = false; }, 0);
-            send('AddToCart', data);
-        }, true);
-    }
+    window.addEventListener('pagehide', flushServerQueue);
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') flushServerQueue();
+    });
 })();
 </script>

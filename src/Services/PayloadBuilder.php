@@ -3,6 +3,7 @@
 namespace BotbleServerSideTracking\Plugin\Services;
 
 use Botble\Ecommerce\Models\Order;
+use Botble\Ecommerce\Models\Product;
 use BotbleServerSideTracking\Plugin\Models\TrackingPayload;
 use BotbleServerSideTracking\Plugin\Support\TrackingSettings;
 use Illuminate\Http\Request;
@@ -43,18 +44,7 @@ class PayloadBuilder
                     'fbp' => $storedPayload?->fbp ?: Arr::get($context, 'fbp'),
                     'fbc' => $storedPayload?->fbc ?: Arr::get($context, 'fbc'),
                 ]),
-                'custom_data' => [
-                    'currency' => $currency,
-                    'value' => $this->money($order->amount),
-                    'order_id' => $orderCode,
-                    'content_type' => 'product',
-                    'content_ids' => collect($items)->pluck('item_id')->map(fn ($id) => (string) $id)->all(),
-                    'contents' => collect($items)->map(fn ($item) => [
-                        'id' => (string) $item['item_id'],
-                        'quantity' => (int) $item['quantity'],
-                        'item_price' => $this->money($item['price']),
-                    ])->all(),
-                ],
+                'custom_data' => $this->purchaseCustomData($order),
             ],
             'ga4' => [
                 'client_id' => $this->gaClientId($storedPayload?->ga ?: Arr::get($context, 'ga')),
@@ -72,25 +62,114 @@ class PayloadBuilder
         ];
     }
 
+    /**
+     * The Meta Purchase custom_data. The single source for BOTH the server Purchase (fromOrder) and the
+     * browser Purchase the storefront hands to GTM (PageEvents), so the two can never disagree.
+     *
+     * value is the order's final amount (what the customer is charged: items + shipping + tax - discounts),
+     * the semantics this plugin's server Purchase has always used. Botble core's own GA4-facing dataLayer
+     * `purchase` carries sub_total instead; that key is left untouched for GA4 and the Meta tag reads the
+     * dedicated meta_value key.
+     */
+    public function purchaseCustomData(Order $order): array
+    {
+        $order->loadMissing(['products']);
+
+        $items = $this->orderItems($order);
+        $catalogIds = $this->catalogIds(collect($items)->pluck('item_id')->all());
+        $contents = collect($items)->map(fn ($item) => [
+            'id' => $catalogIds[(string) $item['item_id']],
+            'quantity' => (int) $item['quantity'],
+            'item_price' => $this->money($item['price']),
+        ])->all();
+
+        return [
+            'currency' => $this->currency($order),
+            'value' => $this->money($order->amount),
+            'order_id' => (string) $order->code,
+            'content_type' => 'product',
+            'content_ids' => array_values(array_unique(array_column($contents, 'id'))),
+            'contents' => $contents,
+        ];
+    }
+
+    /**
+     * The Meta catalog identifier of cart / order lines. A line for a product variation is sold under the id of
+     * the variation's product, but the catalog (and the ViewContent / AddToCart ids, which come from the product
+     * page) lists the parent product, so a variation maps to its parent; any other id maps to itself.
+     *
+     * @param  array<int, int|string>  $productIds
+     * @return array<string, string> product id => catalog id
+     */
+    public function catalogIds(array $productIds): array
+    {
+        $ids = array_values(array_unique(array_map('strval', $productIds)));
+        $products = Product::query()->whereIn('id', $ids)->get()->keyBy(fn (Product $product) => (string) $product->getKey());
+        $catalogIds = [];
+
+        foreach ($ids as $id) {
+            $product = $products->get($id);
+
+            $catalogIds[$id] = (string) ($product?->original_product?->getKey() ?: $id);
+        }
+
+        return $catalogIds;
+    }
+
     public function browserEvent(Request $request): array
     {
         $eventName = (string) $request->input('event_name');
         $customData = (array) $request->input('custom_data', []);
+        $sourceUrl = (string) $request->input('source_url', $request->headers->get('referer', url('/')));
+        $eventTime = time();
 
         return [
             'event_name' => $eventName,
-            'event_time' => time(),
+            'event_time' => $eventTime,
             'event_id' => (string) $request->input('event_id'),
             'action_source' => 'website',
-            'event_source_url' => (string) $request->input('source_url', $request->headers->get('referer', url('/'))),
+            'event_source_url' => $sourceUrl,
             'user_data' => array_filter([
                 'client_ip_address' => $request->ip(),
                 'client_user_agent' => (string) $request->userAgent(),
-                'fbp' => $request->cookie('_fbp') ?: $request->input('fbp'),
-                'fbc' => $request->cookie('_fbc') ?: $request->input('fbc'),
+                'fbp' => $this->attributionId($request, '_fbp', 'fbp'),
+                'fbc' => $this->attributionId($request, '_fbc', 'fbc') ?: $this->fbcFromClickId($sourceUrl, $eventTime),
             ]),
             'custom_data' => $this->normalizeCustomData($eventName, $customData),
         ];
+    }
+
+    /**
+     * Meta's _fbp / _fbc browser ids. The cookie is preferred; the value the storefront script read from
+     * document.cookie and posted in the body is the fallback. Anything that does not look like a Meta id
+     * is dropped rather than forwarded to the Conversions API.
+     */
+    protected function attributionId(Request $request, string $cookie, string $input): ?string
+    {
+        foreach ([$request->cookie($cookie), $request->input($input)] as $value) {
+            if (is_string($value) && preg_match('/^fb\.\d\.\d{10,13}\.[A-Za-z0-9_.\-]{1,255}$/', $value)) {
+                return $value;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Meta's documented fbc format when the cookie is missing but the landing URL carries an fbclid:
+     * fb.<subdomain index>.<time in ms>.<fbclid>. Nothing is invented: no fbclid, no fbc.
+     */
+    protected function fbcFromClickId(string $sourceUrl, int $eventTime): ?string
+    {
+        parse_str((string) parse_url($sourceUrl, PHP_URL_QUERY), $query);
+
+        $clickId = $query['fbclid'] ?? null;
+
+        if (! is_string($clickId) || ! preg_match('/^[A-Za-z0-9_\-]{1,255}$/', $clickId)) {
+            return null;
+        }
+
+        return 'fb.1.' . ($eventTime * 1000) . '.' . $clickId;
     }
 
     public function orderSnapshot(Order $order, Request $request): array
