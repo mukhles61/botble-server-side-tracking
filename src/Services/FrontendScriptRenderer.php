@@ -22,6 +22,7 @@ class FrontendScriptRenderer
         $manageMeta = $this->settings->bool('browser_plugin_manage_meta');
         $sendServerCopy = $this->settings->bool('browser_send_server_copy');
         $addEventId = $this->settings->bool('browser_add_event_id');
+        $currency = (string) (get_application_currency()?->title ?? '');
 
         return view('plugins/botble-server-side-tracking::frontend.script', compact(
             'pixelId',
@@ -29,7 +30,8 @@ class FrontendScriptRenderer
             'injectPixel',
             'manageMeta',
             'sendServerCopy',
-            'addEventId'
+            'addEventId',
+            'currency'
         ))->render();
     }
 }

@@ -7,6 +7,11 @@
     var sendServerCopy = {{ $sendServerCopy ? 'true' : 'false' }};
     var manageMeta = {{ $manageMeta ? 'true' : 'false' }};
     var addEventId = {{ $addEventId ? 'true' : 'false' }};
+    var storeCurrency = @json($currency);
+    var pendingKey = 'botble_sst_pending_add_to_cart';
+    var pendingMaxAge = 600000;
+    var cartAddedCount = 0;
+    var clickTracked = false;
     var recent = {};
 
     @if ($injectPixel)
@@ -50,12 +55,12 @@
         };
     }
 
-    function send(name, data) {
+    function send(name, data, sourceUrl, distinct) {
         if (name === 'Purchase') return;
 
         var key = name + ':' + location.href + ':' + JSON.stringify(data || {});
         var now = Date.now();
-        if (recent[key] && now - recent[key] < 1500) return;
+        if (!distinct && recent[key] && now - recent[key] < 1500) return;
         recent[key] = now;
 
         var eventId = addEventId ? id(name) : undefined;
@@ -80,7 +85,7 @@
         var payload = JSON.stringify({
             event_name: name,
             event_id: eventId,
-            source_url: location.href,
+            source_url: sourceUrl || location.href,
             custom_data: data || {}
         });
 
@@ -98,6 +103,108 @@
         }).catch(function () {});
     }
 
+    function readPendingBuyNows() {
+        try {
+            var list = JSON.parse(sessionStorage.getItem(pendingKey) || '[]');
+
+            return Array.isArray(list) ? list : [];
+        } catch (error) {
+            return [];
+        }
+    }
+
+    function isCartItem(item) {
+        return !!item && typeof item === 'object' && !Array.isArray(item) && parseInt(item.quantity, 10) > 0;
+    }
+
+    function isFreshBuyNow(pending) {
+        return !!pending && isCartItem(pending.item) && Date.now() - pending.at <= pendingMaxAge;
+    }
+
+    function rememberBuyNow(settings, response) {
+        var contentId = new URLSearchParams(String(settings.data || '')).get('id');
+        var list = readPendingBuyNows().filter(isFreshBuyNow);
+
+        list.push({
+            at: Date.now(),
+            contentId: contentId ? String(contentId) : '',
+            sourceUrl: location.href,
+            item: response.data.extra_data
+        });
+
+        try {
+            sessionStorage.setItem(pendingKey, JSON.stringify(list));
+        } catch (error) {}
+    }
+
+    function trackBuyNow(pending) {
+        var quantity = parseInt(pending.item.quantity, 10) || 1;
+        var value = (parseFloat(pending.item.price) || 0) * quantity;
+        var data = { content_type: 'product', content_ids: [], contents: [], currency: storeCurrency, value: value };
+
+        if (pending.contentId) {
+            data.content_ids = [pending.contentId];
+            data.contents = [{ id: pending.contentId, quantity: quantity }];
+        }
+
+        var before = window.botbleSstEventIds && window.botbleSstEventIds.AddToCart;
+        send('AddToCart', data, pending.sourceUrl, true);
+        var after = window.botbleSstEventIds && window.botbleSstEventIds.AddToCart;
+
+        var push = { event: 'add_to_cart', currency: storeCurrency, value: value, items: [pending.item] };
+
+        if (after && after !== before) {
+            push.event_id = after.id;
+
+            if (after.content_ids.length) {
+                push.content_ids = after.content_ids;
+                push.contents = after.contents;
+            }
+        }
+
+        window.dataLayer = window.dataLayer || [];
+        window.dataLayer.push(push);
+    }
+
+    function trackRememberedBuyNows() {
+        var list = readPendingBuyNows();
+
+        try {
+            sessionStorage.removeItem(pendingKey);
+        } catch (error) {
+            return;
+        }
+
+        list.filter(isFreshBuyNow).forEach(trackBuyNow);
+    }
+
+    function watchBuyNow() {
+        var jq = window.jQuery;
+
+        if (!jq) return;
+
+        document.addEventListener('ecommerce.cart.added', function () {
+            cartAddedCount++;
+        });
+
+        jq(document).ajaxSend(function (event, xhr) {
+            xhr.sstCartAddedCount = cartAddedCount;
+            xhr.sstClickTracked = clickTracked;
+        });
+
+        jq(document).ajaxSuccess(function (event, xhr, settings) {
+            var response = xhr.responseJSON;
+
+            if (!/cart\/add-to-cart/.test(settings.url || '') || xhr.sstCartAddedCount !== cartAddedCount || xhr.sstClickTracked) return;
+
+            if (response && !response.error && response.data && response.data.next_url && isCartItem(response.data.extra_data)) {
+                rememberBuyNow(settings, response);
+            }
+        });
+    }
+
+    trackRememberedBuyNows();
+
     function isProductPage() {
         return !!document.querySelector('[data-product-id], form.cart-form, form[action*="cart"] [name="id"], meta[property="product:price:amount"]');
     }
@@ -113,6 +220,12 @@
     }
 
     function boot() {
+        if (window.jQuery) {
+            watchBuyNow();
+        } else {
+            window.addEventListener('load', watchBuyNow);
+        }
+
         send('PageView', {});
 
         if (isProductPage()) {
@@ -146,6 +259,8 @@
                 || (otherProduct ? null : document.querySelector('[name="qty"], [name="quantity"]'));
             var qty = qtyInput?.value || 1;
             if (data.contents && data.contents[0]) data.contents[0].quantity = parseInt(qty, 10) || 1;
+            clickTracked = true;
+            setTimeout(function () { clickTracked = false; }, 0);
             send('AddToCart', data);
         }, true);
     }
