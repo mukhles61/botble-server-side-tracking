@@ -92,6 +92,29 @@
             ],
         ],
     ];
+
+    // Display-only rules: they never change a stored value. A hidden row stays in the form (d-none, or a closed <details>), never
+    // `disabled` and never omitted, so saving posts its current value unchanged -- TrackingSettings::save() stores a missing
+    // checkbox as OFF. key => '<the switch that controls it>=<on|off>', the state of that switch that SHOWS the row.
+    $showWhen = [
+        // Browser Purchase OFF: PurchaseEligibility denies the browser channel before reading any of these.
+        'browser_purchase_on_payment_completed' => 'browser_purchase=on',
+        'browser_purchase_on_order_processing' => 'browser_purchase=on',
+        'browser_purchase_on_order_completed' => 'browser_purchase=on',
+        'browser_purchase_manual_only' => 'browser_purchase=on',
+        'browser_purchase_track_free_orders' => 'browser_purchase=on',
+        // GTM owns the Meta Pixel: FrontendScriptRenderer forces both off.
+        'browser_inject_pixel_base' => 'strip_native_meta_pixel=off',
+        'browser_plugin_manage_meta' => 'strip_native_meta_pixel=off',
+    ];
+
+    // Still fully functional, but not part of the normal flow (courier Delivered -> payment confirmed -> server Purchase).
+    $advanced = [
+        'Server Purchase Protection' => ['purchase_on_order_processing', 'purchase_on_order_completed', 'purchase_manual_only', 'purchase_track_free_orders'],
+    ];
+
+    $gtmOwnsMeta = (bool) ($settings['strip_native_meta_pixel'] ?? false);
+    $browserPurchase = (bool) ($settings['browser_purchase'] ?? false);
 @endphp
 
 @section('content')
@@ -109,7 +132,10 @@
                     <strong>Possible duplicate tracking.</strong>
                     Botble's built-in Facebook Pixel settings appear to be configured.
                     <a href="{{ route('settings.website-tracking') }}#ecommerce_facebook_pixel_enabled" target="_blank" rel="noopener">Disable the Pixel there</a>,
-                    or turn off <a href="#browser_plugin_manage_meta">"Let plugin manage Meta Pixel events"</a> below, to avoid double-counted events.
+                    @unless ($gtmOwnsMeta)
+                        or turn off <a href="#browser_plugin_manage_meta">"Let plugin manage Meta Pixel events"</a> below,
+                    @endunless
+                    to avoid double-counted events.
                 </div>
             </div>
         @endif
@@ -124,36 +150,31 @@
                 </div>
                 <div class="card-body">
                     <div class="row g-3">
-                        @foreach ($group['fields'] as [$key, $label, $type, $options, $help])
-                            @php $value = old($key, $settings[$key] ?? null); @endphp
-                            <div class="col-md-6">
-                                @if ($type === 'checkbox')
-                                    <label class="form-check form-switch mb-0">
-                                        <input class="form-check-input" id="{{ $key }}" type="checkbox" name="{{ $key }}" value="1" @checked((bool) $value)>
-                                        <span class="form-check-label fw-medium">{{ $label }}</span>
-                                    </label>
-                                @else
-                                    <label class="form-label mb-1" for="{{ $key }}">{{ $label }}</label>
-                                    @if ($type === 'select')
-                                        <select class="form-select" id="{{ $key }}" name="{{ $key }}">
-                                            @foreach ($options as $optionValue => $optionLabel)
-                                                <option value="{{ $optionValue }}" @selected($value === $optionValue)>{{ $optionLabel }}</option>
-                                            @endforeach
-                                        </select>
-                                    @elseif ($type === 'textarea')
-                                        <textarea class="form-control" id="{{ $key }}" name="{{ $key }}" rows="4" placeholder="example.com">{{ $value }}</textarea>
-                                    @else
-                                        <input class="form-control" id="{{ $key }}" type="{{ $type }}" name="{{ $key }}" value="{{ $value }}">
-                                    @endif
-                                @endif
-                                @if ($help)
-                                    <div class="form-text mt-1">{{ $help }}</div>
-                                @endif
-                            </div>
+                        @php
+                            $advancedKeys = $advanced[$title] ?? [];
+                            $advancedFields = array_values(array_filter($group['fields'], fn ($field) => in_array($field[0], $advancedKeys, true)));
+                        @endphp
+
+                        @foreach ($group['fields'] as $field)
+                            @continue(in_array($field[0], $advancedKeys, true))
+                            @include('plugins/botble-server-side-tracking::settings.partials.field', ['field' => $field])
                         @endforeach
 
+                        @if ($title === 'Browser Purchase Protection')
+                            <div class="col-12 @if ($browserPurchase) d-none @endif" data-sst-show-when="browser_purchase" data-sst-show-value="0">
+                                <div class="form-text mt-0">Browser Purchase is OFF, so the browser Purchase triggers have no effect and are hidden. Their saved values are kept. Server Purchase is not affected.</div>
+                            </div>
+                        @endif
+
+                        @if ($title === 'Browser Events')
+                            <div class="col-12 @unless ($gtmOwnsMeta) d-none @endunless" data-sst-show-when="strip_native_meta_pixel" data-sst-show-value="1">
+                                <div class="form-text mt-0">Google Tag Manager owns the browser Meta Pixel, so "Inject Meta Pixel base script" and "Let plugin manage Meta Pixel events" are ignored and hidden. Their saved values are kept.</div>
+                            </div>
+                        @endif
+
                         @if ($title === 'Server Purchase Protection' || $title === 'Browser Purchase Protection')
-                            <div class="col-md-6">
+                            @php $browserGroup = $title === 'Browser Purchase Protection'; @endphp
+                            <div class="col-md-6 @if ($browserGroup && ! $browserPurchase) d-none @endif" @if ($browserGroup) data-sst-show-when="browser_purchase" data-sst-show-value="1" @endif>
                                 <label class="form-check form-switch mb-0">
                                     <input class="form-check-input" type="checkbox" checked disabled>
                                     <span class="form-check-label fw-medium">Prevent duplicate {{ $title === 'Browser Purchase Protection' ? 'Browser ' : '' }}Purchase <span class="badge bg-success-lt ms-1">Always on</span></span>
@@ -165,6 +186,19 @@
                                         Built-in protection: each order can produce only one Purchase per platform, and Meta and GA4 are tracked separately (if one fails only that one is retried). This cannot be disabled.
                                     @endif
                                 </div>
+                            </div>
+                        @endif
+                        @if ($advancedFields)
+                            <div class="col-12">
+                                <details id="sst-advanced-{{ \Illuminate\Support\Str::slug($title) }}" @if (collect($advancedFields)->contains(fn ($field) => (bool) ($settings[$field[0]] ?? false))) open @endif>
+                                    <summary class="fw-medium">Advanced triggers</summary>
+                                    <div class="form-text mt-1 mb-2">Not part of the normal flow (courier Delivered &rarr; payment confirmed &rarr; server Purchase). Leave them off unless you need them. This section opens by itself when any of them is on.</div>
+                                    <div class="row g-3">
+                                        @foreach ($advancedFields as $field)
+                                            @include('plugins/botble-server-side-tracking::settings.partials.field', ['field' => $field])
+                                        @endforeach
+                                    </div>
+                                </details>
                             </div>
                         @endif
                         @if ($title === 'Security')
@@ -224,17 +258,45 @@
                         </div>
                         <div class="form-text mt-1">A real Purchase uses the order code as Meta event_id and GA4 transaction_id and is only sent for an order whose payment is confirmed (see Retry in the Logs).</div>
                     </form>
-                    <div class="fw-medium mt-4 mb-1">Arm a browser Purchase</div>
-                    <div class="form-text mt-0 mb-2">For "Manual Browser Purchase only": approves ONE browser Purchase on the customer's next order-success page view. Refused unless the order's payment is confirmed.</div>
-                    <form method="post" action="{{ route('botble-server-side-tracking.settings.arm-browser-purchase') }}">
-                        @csrf
-                        <div class="input-group">
-                            <input class="form-control" name="order_code" placeholder="Order code" aria-label="Order code to arm">
-                            <button class="btn btn-outline-primary" type="submit"><x-core::icon name="ti ti-shield-check" /> Arm browser Purchase</button>
-                        </div>
-                    </form>
+                    {{-- Arming is refused while Browser Purchase is OFF (PurchaseEligibility), so the tool is only shown once it is saved ON. --}}
+                    @if ($browserPurchase)
+                        <div class="fw-medium mt-4 mb-1">Arm a browser Purchase</div>
+                        <div class="form-text mt-0 mb-2">For "Manual Browser Purchase only": approves ONE browser Purchase on the customer's next order-success page view. Refused unless the order's payment is confirmed.</div>
+                        <form method="post" action="{{ route('botble-server-side-tracking.settings.arm-browser-purchase') }}">
+                            @csrf
+                            <div class="input-group">
+                                <input class="form-control" name="order_code" placeholder="Order code" aria-label="Order code to arm">
+                                <button class="btn btn-outline-primary" type="submit"><x-core::icon name="ti ti-shield-check" /> Arm browser Purchase</button>
+                            </div>
+                        </form>
+                    @endif
                 </div>
             </div>
         </div>
     </div>
+
+    {{--
+        Live show / hide while the page is edited. It only toggles the d-none class: every input stays enabled and inside the
+        form, so Save posts exactly what is shown as stored. No `//` comments and a semicolon after every statement, like the
+        storefront scripts (Botble's optimize package may collapse newlines).
+    --}}
+    <script>
+    (function () {
+        function sync() {
+            var rows = document.querySelectorAll('[data-sst-show-when]');
+
+            Array.prototype.forEach.call(rows, function (row) {
+                var control = document.getElementById(row.getAttribute('data-sst-show-when'));
+
+                if (!control) return;
+
+                row.classList.toggle('d-none', control.checked !== (row.getAttribute('data-sst-show-value') === '1'));
+            });
+        }
+
+        document.addEventListener('change', function (event) {
+            if (event.target && event.target.type === 'checkbox') sync();
+        });
+    })();
+    </script>
 @endsection
