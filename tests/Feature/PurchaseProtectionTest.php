@@ -616,6 +616,26 @@ class PurchaseProtectionTest extends BaseTestCase
         $this->assertSame(1, $this->httpCalls('google-analytics.com'));
     }
 
+    public function testAnOrderWithTwoClaimsRowsStillGetsExactlyOnePurchase(): void
+    {
+        $order = $this->order('completed');
+
+        // what two racing first triggers on an order without a tracking row can leave behind (order_id is not unique)
+        TrackingPayload::query()->where('order_id', $order->id)->delete();
+        foreach ([1, 2] as $copy) {
+            TrackingPayload::query()->create(['order_id' => $order->id, 'order_code' => $order->code, 'payload' => ['claim_only' => true], 'status' => 'pending']);
+        }
+
+        $sender = app(PurchaseSender::class);
+        $sender->send($order, 'payment_completed');
+        $sender->send($order, 'payment_completed');
+
+        $this->assertSame(1, $this->httpCalls('graph.facebook.com'), 'sent, and only once (a claim no longer needs exactly one row)');
+        $this->assertSame(1, $this->httpCalls('google-analytics.com'));
+        $this->assertTrue(app(PurchaseClaims::class)->claimBrowser($order), 'the browser claim is still available once');
+        $this->assertFalse(app(PurchaseClaims::class)->claimBrowser($order));
+    }
+
     public function testAFailedSendNeverSetsTheSentMarker(): void
     {
         $this->metaResponses = [Http::response(['error' => 'x'], 500)];

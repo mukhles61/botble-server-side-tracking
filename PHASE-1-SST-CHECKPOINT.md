@@ -52,6 +52,12 @@ GTM loader: `GtmLoaderDeduplicator` removes the checkout-layout footer copy; tes
    default ON; with *GTM owns the browser Meta Pixel* ON the GTM tags AND plugin `fbq` both fired (same id). Fix: that setting now wins
    (renderer only; stored settings untouched).
 5. Housekeeping: duplicated `EncryptCookies::except()` call removed.
+6. **(Final gate) Concurrent first triggers on an order without a claims row.** `order_id` is not unique and `row()`'s `firstOrCreate` is
+   not atomic: racing triggers each inserted a row and each "won" its own row's claim -- 2-4 of 8 racing processes won on the BASELINE
+   code (several server Purchases for one order), and an order left with two rows could never be claimed again under "exactly one
+   row" (no Purchase). Affects only orders with no row when the trigger fires (admin-created / pre-plugin orders; checkout orders get
+   their row at placement). Fix: every claim is decided on the order's canonical (oldest) row, one `UPDATE ... WHERE id = ?`; markers and
+   "already claimed" read every row. 8-process race x 8 rounds: exactly 1 winner every round.
 
 ## Verified correct, left unchanged
 
@@ -101,7 +107,21 @@ GTM loader: `GtmLoaderDeduplicator` removes the checkout-layout footer copy; tes
 6. Settings of the live store: confirm *Google Tag Manager owns the browser Meta Pixel* matches reality (ON only if the GTM container has
    the Meta tags).
 
+## Final deployment-readiness gate (2026-09-29)
+
+Re-verified on the branch: checkpoint matches the code; `main` untouched; 17 SST-only files, no debug code, no secrets, no hard-coded
+ids or domains; the only migration is additive (its `down()` drops only its own two columns). Re-ran: `node --check` on 7 rendered
+variants (normal, GTM override, GTM-less, manage-on, pixel-injected, every newline removed) -- all valid; `frontend-script.test.js`
+87/87; `pixel-history-guard.test.js` 21/21; GTM path end-to-end 10/10; Purchase idempotency harness 18/18; duplicate claims rows 3/3;
+8-process claim race 8 rounds -- 1 winner each. Found and fixed root cause 6 above (`PurchaseClaims` only) + test
+`testAnOrderWithTwoClaimsRowsStillGetsExactlyOnePurchase`.
+
+NOT RUN -- requires a real Botble install: every `tests/Feature/*` PHPUnit test, `gtm-tags.test.js`, `ga4-container.test.js`.
+
 ## Phase 2 notes (not implemented, by scope)
+
+- Unique index on `botble_sst_payloads.order_id` (needs a migration that merges existing duplicate rows). Until then the canonical-row
+  claim leaves a theoretical microseconds window on MySQL (a racer's MIN(id) read before a lower id's insert commits).
 
 - Browser-event endpoint dedup is check-then-send on logs (two identical beacons racing can both send; Meta deduplicates same event_id).
 - Canonical event contract should replace the dual PHP/JS id minting and the core-push enrichment.

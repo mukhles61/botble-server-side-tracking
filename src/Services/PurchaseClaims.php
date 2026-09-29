@@ -8,8 +8,13 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * Durable, atomic Purchase claims, stored on the order's botble_sst_payloads row. Every claim is one
- * `UPDATE ... WHERE <column> IS NULL` and is decided by the affected-row count, so two racing requests can never both win, and
- * nothing depends on the cache driver (a cache clear cannot forget a claim).
+ * `UPDATE ... WHERE id = <canonical row> AND <column> IS NULL` and is decided by the affected-row count, so two racing requests can
+ * never both win, and nothing depends on the cache driver (a cache clear cannot forget a claim).
+ *
+ * The canonical row is the order's OLDEST row (lowest id). order_id is not unique and row()'s firstOrCreate is not atomic, so racing
+ * first triggers on an order that had no row can each insert one. Claiming "whatever rows match the order" then let every racer win its
+ * own row (several server Purchases), and requiring exactly one matched row made every later claim fail (no Purchase at all). All
+ * racers now contend on the same single row. Markers and "already claimed" checks read every row of the order.
  *
  *  - browser:      one browser Purchase per order, forever (browser_purchase_at). Taken only AFTER eligibility succeeded.
  *  - meta / ga4:   "a server send is in progress or done". Released again when the send fails so it can be retried; a claim
@@ -40,10 +45,14 @@ class PurchaseClaims
 
     public function claimBrowser(Order $order): bool
     {
-        $this->row($order);
+        $id = $this->canonicalId($order);
+
+        if ($this->browserClaimed($order)) {
+            return false;
+        }
 
         return TrackingPayload::query()
-            ->where('order_id', $order->getKey())
+            ->whereKey($id)
             ->whereNull('browser_purchase_at')
             ->update(['browser_purchase_at' => now()]) === 1;
     }
@@ -68,11 +77,10 @@ class PurchaseClaims
     public function claimDestination(Order $order, string $destination): bool
     {
         $column = self::DESTINATIONS[$destination];
-
-        $this->row($order);
+        $id = $this->canonicalId($order);
 
         return TrackingPayload::query()
-            ->where('order_id', $order->getKey())
+            ->whereKey($id)
             ->when($this->markersReady(), fn ($query) => $query->whereNull(self::SENT[$destination]))
             ->where(fn ($query) => $query->whereNull($column)->orWhere($column, '<', now()->subSeconds(self::STALE_SECONDS)))
             ->update([$column => now()]) === 1;
@@ -115,7 +123,7 @@ class PurchaseClaims
             return null;
         }
 
-        $value = TrackingPayload::query()->where('order_id', $order->getKey())->value(self::SENT[$destination]);
+        $value = TrackingPayload::query()->where('order_id', $order->getKey())->min(self::SENT[$destination]);
 
         return $value === null ? null : (string) $value;
     }
@@ -147,5 +155,13 @@ class PurchaseClaims
             ['order_id' => $order->getKey()],
             ['order_code' => (string) $order->code, 'payload' => ['claim_only' => true], 'status' => 'pending']
         );
+    }
+
+    /** The row every claim of this order is decided on: the oldest one (see the class comment). Read after row() committed its insert. */
+    protected function canonicalId(Order $order): int
+    {
+        $this->row($order);
+
+        return (int) TrackingPayload::query()->where('order_id', $order->getKey())->min('id');
     }
 }
