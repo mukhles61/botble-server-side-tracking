@@ -16,6 +16,35 @@ class FrontendScriptBehaviourTest extends BaseTestCase
     {
     }
 
+    /**
+     * The live AddToCart race: the gtm-script override sets window.botbleSstCartBridge while it is parsed, so its add_to_cart
+     * listener must exist from that moment, not only after window.load. Renders the real override and the real storefront script
+     * and runs tests/js/gtm-override-cart.test.js (an add dispatched before load, then load, then a second add).
+     */
+    public function testAnAddToCartBeforeWindowLoadIsTrackedOnceThroughTheGtmOverride(): void
+    {
+        $node = trim((string) shell_exec(PHP_OS_FAMILY === 'Windows' ? 'where node 2>NUL' : 'command -v node 2>/dev/null'));
+
+        if ($node === '') {
+            $this->markTestSkipped('Node.js is not available.');
+        }
+
+        $directory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sst-override-' . bin2hex(random_bytes(4));
+        mkdir($directory);
+
+        preg_match('#<script>(.*)</script>#s', view('plugins/botble-server-side-tracking::theme-overrides.views.ecommerce.includes.gtm-script')->render(), $override);
+        file_put_contents($directory . DIRECTORY_SEPARATOR . 'gtm-script.js', $override[1]);
+        file_put_contents($directory . DIRECTORY_SEPARATOR . 'manage-off.js', $this->renderScript(false));
+
+        $output = [];
+        exec('node ' . escapeshellarg(dirname(__DIR__) . '/js/gtm-override-cart.test.js') . ' ' . escapeshellarg($directory) . ' 2>&1', $output, $status);
+
+        array_map('unlink', glob($directory . DIRECTORY_SEPARATOR . '*'));
+        rmdir($directory);
+
+        $this->assertSame(0, $status, implode("\n", array_filter($output, fn ($line) => str_starts_with($line, 'FAIL'))) ?: implode("\n", $output));
+    }
+
     public function testStorefrontScriptBehaviour(): void
     {
         $node = trim((string) shell_exec(PHP_OS_FAMILY === 'Windows' ? 'where node 2>NUL' : 'command -v node 2>/dev/null'));
