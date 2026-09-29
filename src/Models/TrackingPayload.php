@@ -24,6 +24,8 @@ class TrackingPayload extends BaseModel
         'browser_purchase_armed_at',
         'meta_purchase_claimed_at',
         'ga4_purchase_claimed_at',
+        'meta_purchase_sent_at',
+        'ga4_purchase_sent_at',
     ];
 
     protected $casts = [
@@ -33,5 +35,7 @@ class TrackingPayload extends BaseModel
         'browser_purchase_armed_at' => 'datetime',
         'meta_purchase_claimed_at' => 'datetime',
         'ga4_purchase_claimed_at' => 'datetime',
+        'meta_purchase_sent_at' => 'datetime',
+        'ga4_purchase_sent_at' => 'datetime',
     ];
 }

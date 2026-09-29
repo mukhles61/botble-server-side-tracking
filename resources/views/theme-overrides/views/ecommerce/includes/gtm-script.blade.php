@@ -37,6 +37,10 @@
         so GA4 keeps receiving exactly what it did before. The id belongs to this response alone,
         so two adds in quick succession can never share or overwrite one; an add the server rejected
         never reaches this code, so it never produces an id or a server copy.
+      - window.botbleSstCartBridge = true tells the SST script that THIS script owns confirmed adds on the page, so the SST
+        script's own GTM-less ecommerce.cart.added fallback stays silent: one confirmed add = one AddToCart.
+      - extra_data.sst_catalog_id (added by CorrectAddToCartTrackingQuantity) is the Meta catalog id of the added line. SST
+        reads it for content_ids; it is deleted from productData before the push, so items[] (GA4) never carries it.
 --}}
 @php
     $gtmType = setting('google_tag_manager_type');
@@ -55,6 +59,7 @@
 @endphp
 <script>
 (function () {
+    window.botbleSstCartBridge = true;
     var useGtag = {{ $gtmType === 'id' ? 'true' : 'false' }};
     var currency = @json(get_application_currency()->title);
     var trackedEvents = window.gtmTrackedEvents = window.gtmTrackedEvents || {};
@@ -171,6 +176,8 @@
 
         if (eventName === 'add_to_cart') {
             var sst = window.botbleSst ? window.botbleSst.trackAddToCart(detail.element, productData) : null;
+
+            delete productData.sst_catalog_id;
 
             if (sst) {
                 for (var sstKey in sst) {

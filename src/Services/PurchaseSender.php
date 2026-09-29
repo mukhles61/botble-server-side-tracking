@@ -151,10 +151,20 @@ class PurchaseSender
     /**
      * One destination, at most once per order: skip if it already succeeded, otherwise win the atomic claim (the loser of a race stands
      * down), send, log, and give the claim back if the send failed so a retry can try again.
+     *
+     * "Already succeeded" is the durable sent marker on the order's claims row (PurchaseClaims::SENT). The successful-log check is kept
+     * for orders sent before that marker existed and records the marker when it finds one, so deleting logs later cannot re-open the order.
      */
     protected function sendOnce(Order $order, string $destination, string $eventName, string $orderCode, array $payload, callable $send): array
     {
+        if ($this->claims->sent($order, $destination)) {
+            $this->logs->duplicate($destination, $eventName, $orderCode, $order->id, $orderCode);
+
+            return ['success' => true, 'duplicate' => true];
+        }
+
         if ($this->logs->hasSuccessful($destination, $eventName, $orderCode, $orderCode)) {
+            $this->claims->markSent($order, $destination);
             $this->logs->duplicate($destination, $eventName, $orderCode, $order->id, $orderCode);
 
             return ['success' => true, 'duplicate' => true];
@@ -169,6 +179,10 @@ class PurchaseSender
         try {
             $response = $send($payload);
             $success = (bool) ($response['success'] ?? false);
+
+            if ($success) {
+                $this->claims->markSent($order, $destination);
+            }
 
             $this->logs->record(
                 $destination,

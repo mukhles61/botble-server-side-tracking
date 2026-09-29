@@ -154,6 +154,13 @@ class PurchaseEligibility
             ->where('duplicate_skipped', false)
             ->min('created_at');
 
+        // the durable marker survives deleted logs; the earlier of the two is when Meta received the server Purchase
+        $markedAt = $this->claims->sentAt($order, 'meta');
+
+        if ($markedAt && (! $sentAt || Carbon::parse($markedAt)->lt(Carbon::parse($sentAt)))) {
+            $sentAt = $markedAt;
+        }
+
         if ($sentAt && now()->diffInSeconds(Carbon::parse($sentAt), true) > $this->safeDedupWindowSeconds()) {
             return PurchaseDecision::deny('meta_dedup_window_elapsed');
         }
