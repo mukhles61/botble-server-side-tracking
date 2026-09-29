@@ -118,6 +118,39 @@ variants (normal, GTM override, GTM-less, manage-on, pixel-injected, every newli
 
 NOT RUN -- requires a real Botble install: every `tests/Feature/*` PHPUnit test, `gtm-tags.test.js`, `ga4-container.test.js`.
 
+## Staging failure: no AddToCart (fixed 2026-09-29)
+
+Symptom on Hafsa Mart after deploying `3fc28a2`: Meta Test Events showed ViewContent (browser + server), InitiateCheckout (browser +
+server) and Purchase (server), but no AddToCart at all.
+
+Live diagnostic evidence (product page, before the page finished loading): `bridge: true`, `sstApi: true`, `loadFired: false`,
+`gtmTrackedEventsInSource: 2` (one override copy: its `window.gtmTrackedEvents = window.gtmTrackedEvents || {}` line names it twice),
+`cartAddedListeners: 3`. A real `ecommerce.cart.added` fired while load had not fired, with `detail` = `data, element, message,
+extraData` and `extraData` = `{item_id: HM-VEP-01, item_name: Electric Vacuum Pump..., price: 550, quantity: 1}`. Shofy
+(`platform/themes/shofy/assets/js/ecommerce.js`) dispatches that event synchronously after a successful add without `next_url`.
+
+Root cause: the gtm-script override set `window.botbleSstCartBridge = true` while it was parsed (so the SST fallback stays silent) but
+registered its `ecommerce.cart.added` listener inside `boot()`, which waits for `window.load`. An add before load found the bridge set
+and no listener: no dataLayer push, no GTM Meta tag, no server copy. The Phase 1 tests always dispatched after boot, so they never saw it.
+
+Fix: the existing listener (body unchanged) is registered once at parse time, outside `boot()`; `boot()` no longer registers it. Bridge,
+1 s guards, event_id generation, `trackAddToCart()` payload, Buy Now watcher, the other `boot()` listeners and every other event are
+unchanged. Files: the gtm-script override, new `tests/js/gtm-override-cart.test.js`, runner in `tests/Feature/FrontendScriptBehaviourTest.php`.
+
+Tests: `gtm-override-cart.test.js` 14/14 (real override + real SST script, page still loading, both script orders, live event shape
+and product: one add_to_cart + one server copy with the same `sst_AddToCart_` id before load, no extra listener / event when boot()
+runs, a later add is exactly one more, 1 s repeat still suppressed); the same test against the pre-fix override: 2/14, AddToCart
+lost exactly as live. `frontend-script.test.js` 87/87, `pixel-history-guard.test.js` 21/21, GTM path end-to-end 10/10, `node --check`
+on 7 rendered variants incl. newline-removed: valid.
+
+NOT RUN -- the required real Botble install / fixtures were unavailable in the cloud session: `gtm-tags.test.js` (needs fixtures
+captured from real Botble pages) and the PHPUnit runners, including the new
+`FrontendScriptBehaviourTest::testAnAddToCartBeforeWindowLoadIsTrackedOnceThroughTheGtmOverride`.
+
+Still to verify on staging: click Add to cart before the product page finishes loading -> Meta Test Events shows one AddToCart Browser
+row and one Server row with the same Event ID. Not investigated (by instruction): shared `gtmTrackedEvents` (mechanism #2), Buy Now
+transport.
+
 ## Phase 2 notes (not implemented, by scope)
 
 - Unique index on `botble_sst_payloads.order_id` (needs a migration that merges existing duplicate rows). Until then the canonical-row

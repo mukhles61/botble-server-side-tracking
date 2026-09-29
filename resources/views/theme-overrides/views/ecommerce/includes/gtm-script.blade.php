@@ -39,6 +39,10 @@
         never reaches this code, so it never produces an id or a server copy.
       - window.botbleSstCartBridge = true tells the SST script that THIS script owns confirmed adds on the page, so the SST
         script's own GTM-less ecommerce.cart.added fallback stays silent: one confirmed add = one AddToCart.
+        The bridge is set while this script is parsed, so the add_to_cart listener must exist from that same moment: it is
+        registered at parse time, NOT in boot() (which waits for window.load). A shopper can add to cart long before load
+        fires on a heavy page; with the listener inside boot() that add found the bridge set and no listener, and was lost.
+        It is registered once here only; boot() never registers it again.
       - extra_data.sst_catalog_id (added by CorrectAddToCartTrackingQuantity) is the Meta catalog id of the added line. SST
         reads it for content_ids; it is deleted from productData before the push, so items[] (GA4) never carries it.
 --}}
@@ -209,11 +213,11 @@
         });
     }
 
-    function boot() {
-        document.addEventListener('ecommerce.cart.added', function (e) {
-            trackCartEvent('add_to_cart', e.detail, null);
-        });
+    document.addEventListener('ecommerce.cart.added', function (e) {
+        trackCartEvent('add_to_cart', e.detail, null);
+    });
 
+    function boot() {
         document.addEventListener('ecommerce.cart.removed', function (e) {
             var element = $(e.detail.element);
             var quantity = e.detail.extraData ? null : (parseInt(element.data('product-quantity'), 10) || 1);
