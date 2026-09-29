@@ -28,7 +28,8 @@ The dataLayer events carry these additive keys (nothing GA4 reads is changed): `
 | Purchase | the order **amount** (items + shipping + tax - discounts): the semantics this plugin's server Purchase always used. Botble core's own `value` (which is `sub_total`) is untouched and stays what GA4 reads. |
 
 `content_ids` are catalog ids: the numeric product id, and for a product *variation* its parent product's id (the Meta catalog
-lists parents unless your feed exports variations).
+lists parents unless your feed exports variations). One mapping (`PayloadBuilder::catalogIds()`) serves every event: AddToCart reads it
+from the add-to-cart response (`extra_data.sst_catalog_id`, added server-side and removed before `items[]` is pushed, so GA4 is unchanged).
 
 ## Rules that keep it to one pair
 
@@ -159,7 +160,12 @@ stubbed, outbound requests blocked by CSP).
 | Purchase | the order code (`$order->code`) | only if Purchase Protection approves the order (payment confirmed): core `purchase` + id, or the script's own push on a revisit -> `SST Meta - Purchase`, once per order (database claim) | order observers -> CAPI, `event_id` = order code, logged duplicates skipped | guarded: reload / back-forward push blank keys, nothing fires | none |
 
 Browser sources per event: GTM tags only (the plugin fires `fbq` itself only when *Let plugin manage Meta Pixel events* is ON, and Botble's
-native Facebook Pixel base code is removed when *Google Tag Manager owns the browser Meta Pixel* is ON). Server sources per event: the
+native Facebook Pixel base code is removed when *Google Tag Manager owns the browser Meta Pixel* is ON). *Google Tag Manager owns the browser
+Meta Pixel* wins: while it is ON the plugin never injects the Pixel base and never calls `fbq`, whatever the two plugin switches say, so a
+store cannot end up with a GTM copy and a plugin copy of the same browser event.
+
+AddToCart without GTM: core renders no gtm-script, so the storefront script handles `ecommerce.cart.added` itself. On a GTM page the
+override sets `window.botbleSstCartBridge` and that fallback stays silent: one confirmed add is one AddToCart either way. Server sources per event: the
 browser-event endpoint for the four page events, the order observers for Purchase.
 
 ## Purchase Protection (browser and server)
@@ -238,7 +244,9 @@ depends on the cache driver and a cache clear cannot forget them.
   render never uses it up. Reload, back / forward, a new session and a cache clear cannot repeat it.
 * **Server: one claim per order per destination** (`meta_purchase_claimed_at`, `ga4_purchase_claimed_at`) plus the successful-log check. Meta and
   GA4 are tracked separately: if Meta succeeds and GA4 fails, a retry sends GA4 only. A send that fails gives its claim back; two racing
-  triggers cannot both send (the loser stands down; a claim older than two minutes is taken over). Payment completion is the moment every
+  triggers cannot both send (the loser stands down; a claim older than two minutes is taken over). A successful send also sets a
+  durable sent marker per destination (`meta_purchase_sent_at`, `ga4_purchase_sent_at`) that is never cleared and is checked first, so
+  deleting logs can never re-open an order (a repeated courier Delivered / payment completed after a log cleanup sends nothing). Payment completion is the moment every
   order is re-evaluated, so an order moved to `processing` while pending is still sent once its payment is confirmed.
 * The two are independent: neither blocks the other.
 

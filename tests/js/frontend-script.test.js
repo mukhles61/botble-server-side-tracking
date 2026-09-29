@@ -263,5 +263,48 @@ const READY = { cookies: { _fbp: 'fb.1.1700000000000.111', _fbc: 'fb.1.170000000
     t('C12 an invalid cookie value is still just forwarded as text by the script (PHP validates the format)', (() => { const l = load(OFF, [], { cookies: { _fbp: 'garbage' } }); return l.beacons[0].fbp === 'garbage'; })());
 }
 
+/* ---------------------------------------------- Phase 1: catalog ids and GTM-less AddToCart */
+{
+    /* a variation add: the posted id (43) is the variation, the response carries the parent's catalog id (42) */
+    const variation = () => Object.assign(item('HM-VHP-01', 2, 100), { sst_catalog_id: '42' });
+
+    const e = load(OFF, [], READY);
+    const productData = variation();
+    const fields = e.track(button({ formId: 43 }), productData);
+    const atc = ofType(e, 'AddToCart');
+    t('P1 AddToCart uses the catalog id from the response on BOTH halves (browser fields and server copy), not the posted variation id', fields.content_ids.join() === '42' && fields.contents[0].id === '42' && atc[0].custom_data.content_ids.join() === '42' && fields.event_id === atc[0].event_id, { fields, atc });
+    t('P2 the catalog key is removed from the item before the override pushes items[] (GA4 unchanged)', !('sst_catalog_id' in productData) && productData.item_id === 'HM-VHP-01', productData);
+    t('P3 no catalog id in the response (older core / other route): falls back to the posted id', e.track(button({ dataId: 16 }), item('X', 1, 1)).content_ids.join() === '16');
+
+    const bought = load(OFF, [], { href: 'https://shop.test/products/a', cookies: READY.cookies });
+    bought.ajax(request(43, 2), { error: false, data: { next_url: 'https://shop.test/checkout/tok', extra_data: variation() } });
+    const c = consume(bought.storage);
+    const push = dl(c, 'add_to_cart');
+    t('P4 Buy Now of a variation: catalog id on the dataLayer push and the server copy, same event_id, and items[] carries no catalog key', push.length === 1 && push[0].content_ids.join() === '42' && ofType(c, 'AddToCart')[0].custom_data.content_ids.join() === '42' && push[0].event_id === ofType(c, 'AddToCart')[0].event_id && !('sst_catalog_id' in push[0].items[0]), push);
+
+    /* no GTM on the page: core renders no gtm-script, so nothing calls trackAddToCart -- the script handles the confirmed add itself */
+    const bare = load(OFF, [], READY);
+    bare.fireDocument('ecommerce.cart.added', { detail: { element: button({ dataId: 43 }), extraData: variation() } });
+    const bareAtc = ofType(bare, 'AddToCart');
+    t('P5 GTM-less store: a confirmed add (ecommerce.cart.added) sends exactly one AddToCart with catalog id, quantity and value', bareAtc.length === 1 && bareAtc[0].custom_data.content_ids.join() === '42' && bareAtc[0].custom_data.contents[0].quantity === 2 && bareAtc[0].custom_data.value === 200, bareAtc);
+    const bareOn = load(ON, [], Object.assign({ fbq: true }, READY));
+    bareOn.fireDocument('ecommerce.cart.added', { detail: { element: button({ dataId: 43 }), extraData: variation() } });
+    const fb = bareOn.fbqCalls.filter((call) => call[1] === 'AddToCart');
+    t('P6 GTM-less store with the plugin managing Meta: one fbq AddToCart whose eventID equals the server copy', fb.length === 1 && fb[0][3].eventID === ofType(bareOn, 'AddToCart')[0].event_id && fb[0][2].content_ids.join() === '42', fb);
+    bare.fireDocument('ecommerce.cart.added', { detail: { element: button({ dataId: 43 }), extraData: variation() } });
+    t('P7 the same product reported twice within 1s (theme double dispatch) is one AddToCart, like the GTM path', ofType(bare, 'AddToCart').length === 1);
+    bare.advance(1001);
+    bare.fireDocument('ecommerce.cart.added', { detail: { element: button({ dataId: 43 }), extraData: variation() } });
+    t('P8 a later confirmed add of the same product is a new AddToCart with a new id', ofType(bare, 'AddToCart').length === 2 && new Set(ofType(bare, 'AddToCart').map((b) => b.event_id)).size === 2);
+
+    /* GTM page: the override owns confirmed adds (it calls trackAddToCart), so the fallback must stay silent */
+    const gtm = load(OFF, [], READY);
+    gtm.sandbox.botbleSstCartBridge = true;
+    gtm.fireDocument('ecommerce.cart.added', { detail: { element: button({ dataId: 43 }), extraData: variation() } });
+    const overrideFields = gtm.track(button({ dataId: 43 }), variation());
+    t('P9 with the gtm-script override on the page one confirmed add is ONE AddToCart (the override path), never two', ofType(gtm, 'AddToCart').length === 1 && ofType(gtm, 'AddToCart')[0].event_id === overrideFields.event_id);
+    t('P10 an event without product data (e.g. a failed or foreign dispatch) sends nothing', (() => { const f = load(OFF, [], READY); f.fireDocument('ecommerce.cart.added', {}); f.fireDocument('ecommerce.cart.added', { detail: {} }); return ofType(f, 'AddToCart').length === 0; })());
+}
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

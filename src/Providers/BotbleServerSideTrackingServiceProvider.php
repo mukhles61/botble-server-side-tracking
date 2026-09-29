@@ -46,11 +46,6 @@ class BotbleServerSideTrackingServiceProvider extends ServiceProvider
         // no server event ever carried fbp / fbc / _ga.
         EncryptCookies::except(['_fbp', '_fbc', '_ga']);
 
-        // Meta's pixel and Google Analytics write these cookies from JavaScript, in the clear. Laravel's
-        // EncryptCookies drops any cookie it cannot decrypt, so ->cookie() returned null for them and
-        // no server event ever carried fbp / fbc / _ga.
-        EncryptCookies::except(['_fbp', '_fbc', '_ga']);
-
         $this
             ->setNamespace('plugins/botble-server-side-tracking')
             ->loadAndPublishConfigurations(['permissions', 'license-manager'])

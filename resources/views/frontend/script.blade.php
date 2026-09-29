@@ -12,6 +12,12 @@
                             add (via window.botbleSst.trackAddToCart, called by the gtm-script override) or the
                             queued response of a Buy Now (see rememberBuyNow). A failed add produces nothing, and
                             every confirmed add gets its own id -- there is no shared slot to overwrite.
+                            Without Google Tag Manager core renders no gtm-script, so nothing would call trackAddToCart: the
+                            script then handles ecommerce.cart.added itself. The gtm-script override sets
+                            window.botbleSstCartBridge, so on a GTM page the fallback stays silent (never two AddToCarts).
+                            content_ids: the catalog id the add-to-cart response carries (extra_data.sst_catalog_id, a
+                            variation maps to its parent -- the id ViewContent / InitiateCheckout / Purchase use), else
+                            the posted product id. The key is removed from the item so items[] (GA4) is unchanged.
       ViewContent,          minted by PageEvents (PHP) and handed to this script in pageEvents; core's own view_item /
       InitiateCheckout,     begin_checkout / purchase dataLayer events carry the same id.
       Purchase              A Purchase descriptor exists ONLY when Purchase Protection approved it (payment confirmed...) and its
@@ -44,11 +50,13 @@
     var pageEvents = @json($pageEvents);
     var pendingKey = 'botble_sst_pending_add_to_cart';
     var purchaseKeyPrefix = 'botble_sst_purchase_';
+    var catalogIdKey = 'sst_catalog_id';
     var metaFieldKeys = ['event_id', 'content_ids', 'contents', 'content_type', 'content_name', 'num_items', 'meta_value', 'order_id'];
     var pendingMaxAge = 600000;
     var metaCookieMaxWait = 1500;
     var metaCookiePoll = 100;
     var cartAddedCount = 0;
+    var fallbackTracked = {};
     var serverQueue = [];
     var serverQueueTimer = null;
     var serverQueueSince = 0;
@@ -203,7 +211,17 @@
         return value ? String(value) : '';
     }
 
+    function catalogId(item, fallback) {
+        var value = item ? item[catalogIdKey] : '';
+
+        if (item) delete item[catalogIdKey];
+
+        return value ? String(value) : fallback;
+    }
+
     function trackAddedItem(contentId, item, sourceUrl) {
+        contentId = catalogId(item, contentId);
+
         var quantity = parseInt(item.quantity, 10) || 1;
         var value = (parseFloat(item.price) || 0) * quantity;
         var data = { content_type: 'product', content_ids: [], contents: [], currency: storeCurrency, value: value };
@@ -229,6 +247,45 @@
             return fields;
         }
     };
+
+    function addedItemFromEvent(detail) {
+        var source = detail.extraData;
+
+        if (source && typeof source === 'object') {
+            var copy = {};
+
+            for (var key in source) {
+                if (Object.prototype.hasOwnProperty.call(source, key)) copy[key] = source[key];
+            }
+
+            return copy;
+        }
+
+        var node = detail.element && detail.element.jquery ? detail.element[0] : detail.element;
+        var holder = node && node.closest ? node.closest('[data-product-id]') : null;
+
+        return holder ? { quantity: 1, price: holder.getAttribute('data-product-price') || 0 } : null;
+    }
+
+    function trackCartAddedWithoutGtm(event) {
+        if (window.botbleSstCartBridge) return;
+
+        var detail = event && event.detail ? event.detail : {};
+        var item = addedItemFromEvent(detail);
+        var contentId = requestedProductId(detail.element);
+
+        if (!item) return;
+
+        var guardKey = contentId || 'global';
+        var now = Date.now();
+
+        if (fallbackTracked[guardKey] && now - fallbackTracked[guardKey] < 1000) return;
+
+        fallbackTracked[guardKey] = now;
+        trackAddedItem(contentId, item);
+    }
+
+    document.addEventListener('ecommerce.cart.added', trackCartAddedWithoutGtm);
 
     function readPendingBuyNows() {
         try {

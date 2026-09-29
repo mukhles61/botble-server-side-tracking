@@ -394,6 +394,64 @@ class MetaDeduplicationTest extends BaseTestCase
         $this->assertSame('AB', $html, 'exactly the native output is removed, nothing else');
     }
 
+    public function testTheAddToCartResponseCarriesTheCatalogIdEveryOtherEventUses(): void
+    {
+        $variation = Product::query()
+            ->where('is_variation', 1)
+            ->where('price', '>', 0)
+            ->where(fn ($query) => $query->where('with_storehouse_management', 0)->orWhere('quantity', '>', 5))
+            ->get()
+            ->first(fn (Product $product) => $product->original_product && $product->original_product->getKey() !== $product->getKey()
+                && $product->original_product->status == 'published');
+
+        if (! $variation) {
+            $this->markTestSkipped('No purchasable product variation to add.');
+        }
+
+        $this->visit('/');
+
+        $response = $this->send('POST', '/cart/add-to-cart', ['id' => $variation->getKey(), 'qty' => 2], [
+            'X-CSRF-TOKEN' => $this->csrf,
+            'X-Requested-With' => 'XMLHttpRequest',
+            'Accept' => 'application/json',
+        ]);
+        $json = json_decode($response->getContent(), true);
+
+        if (! empty($json['error'])) {
+            $this->markTestSkipped('The add was refused: ' . ($json['message'] ?? ''));
+        }
+
+        $parentId = (string) $variation->original_product->getKey();
+        $catalog = app(PayloadBuilder::class)->catalogIds([$variation->getKey()]);
+
+        $this->assertSame($parentId, $json['data']['extra_data']['sst_catalog_id'] ?? null, 'AddToCart content_ids = the parent catalog id, not the variation id');
+        $this->assertSame($catalog[(string) $variation->getKey()], $json['data']['extra_data']['sst_catalog_id'], 'the same mapping InitiateCheckout and Purchase use');
+        $this->assertSame(2, (int) $json['data']['extra_data']['quantity'], 'the quantity correction is unchanged');
+    }
+
+    public function testWhenGtmOwnsTheBrowserPixelThePluginNeverLoadsItOrCallsFbq(): void
+    {
+        setting()->set([
+            'botble_sst_meta_enabled' => true,
+            'botble_sst_meta_pixel_id' => '123456789012345',
+            'botble_sst_browser_inject_pixel_base' => true,
+            'botble_sst_browser_plugin_manage_meta' => true,
+        ]);
+
+        $renderer = app(\BotbleServerSideTracking\Plugin\Services\FrontendScriptRenderer::class);
+
+        $owned = $renderer->render();
+        $this->assertStringContainsString('var manageMeta = true;', $owned, 'GTM not declared the owner: the plugin switches keep working as before');
+        $this->assertStringContainsString("fbq('init', '123456789012345')", $owned);
+
+        setting()->set('botble_sst_strip_native_meta_pixel', true);
+
+        $gtm = $renderer->render();
+        $this->assertStringContainsString('var manageMeta = false;', $gtm, 'GTM owns the browser Meta Pixel: the plugin never calls fbq, so no event reaches Meta twice from the browser');
+        $this->assertStringNotContainsString('fbevents.js', $gtm, 'and never initialises a second Pixel');
+        $this->assertTrue((bool) setting('botble_sst_browser_plugin_manage_meta'), 'the stored setting is left as the administrator saved it');
+    }
+
     public function testNonPurchaseGa4ServerSettingIsNeverReadByAnyCode(): void
     {
         $readers = [];

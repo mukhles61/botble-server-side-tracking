@@ -539,7 +539,107 @@ class PurchaseProtectionTest extends BaseTestCase
         $this->assertTrue(app(PurchaseSender::class)->send($order, PurchaseSender::TRIGGER_RETRY)['results']['meta']['success']);
     }
 
+    public function testASentPurchaseIsNeverSentAgainEvenWhenItsLogsAreDeletedAndItsClaimIsStale(): void
+    {
+        $this->configure(['purchase_on_order_processing' => true, 'purchase_on_order_completed' => true]);
+        $order = $this->order('completed');
+        $sender = app(PurchaseSender::class);
+
+        $sender->send($order, 'payment_completed');
+
+        $row = TrackingPayload::query()->where('order_id', $order->id)->first();
+        $this->assertNotNull($row->meta_purchase_sent_at, 'Meta success is recorded durably on the claims row');
+        $this->assertNotNull($row->ga4_purchase_sent_at, 'GA4 success is recorded durably on the claims row');
+
+        // an admin clears the logs (Logs > Delete / Delete old logs) and the claims are long past STALE_SECONDS
+        EventLog::query()->where('order_code', $order->code)->delete();
+        TrackingPayload::query()->where('order_id', $order->id)->update([
+            'meta_purchase_claimed_at' => now()->subDays(3),
+            'ga4_purchase_claimed_at' => now()->subDays(3),
+        ]);
+
+        foreach (['payment_completed', 'order_processing', 'order_completed', PurchaseSender::TRIGGER_RETRY] as $trigger) {
+            $result = $sender->send($order, $trigger);
+
+            $this->assertTrue($result['results']['meta']['duplicate'] ?? false, $trigger . ': Meta is a logged duplicate, not a second send');
+            $this->assertTrue($result['results']['ga4']['duplicate'] ?? false, $trigger . ': GA4 is a logged duplicate, not a second send');
+        }
+
+        $this->assertSame(1, $this->httpCalls('graph.facebook.com'), 'one Meta Purchase for the order, ever');
+        $this->assertSame(1, $this->httpCalls('google-analytics.com'), 'one GA4 purchase for the order, ever');
+        $this->assertFalse(app(PurchaseClaims::class)->claimDestination($order, 'meta'), 'a sent destination can never be claimed again');
+    }
+
+    public function testARepeatedCourierDeliveredConfirmationSendsNoSecondPurchase(): void
+    {
+        $order = $this->order('pending');
+        $payment = Payment::query()->findOrFail($order->payment_id);
+
+        // courier status Delivered -> the courier automation confirms the COD payment (a real save: PaymentObserver reacts)
+        $payment->status = 'completed';
+        $payment->save();
+
+        $this->assertSame(1, $this->httpCalls('graph.facebook.com'));
+
+        // later: logs cleared, then the courier re-syncs / re-sends Delivered and the payment is saved as completed again
+        EventLog::query()->where('order_code', $order->code)->delete();
+        TrackingPayload::query()->where('order_id', $order->id)->update(['meta_purchase_claimed_at' => now()->subHour(), 'ga4_purchase_claimed_at' => now()->subHour()]);
+
+        foreach (['pending', 'completed', 'completed'] as $status) {
+            $payment->refresh();
+            $payment->status = $status;
+            $payment->save();
+        }
+
+        $this->assertSame(1, $this->httpCalls('graph.facebook.com'), 'Delivered twice is still one Meta Purchase');
+        $this->assertSame(1, $this->httpCalls('google-analytics.com'), 'and one GA4 purchase');
+    }
+
+    public function testAnOrderSentBeforeTheSentMarkerExistedIsProtectedFromTheFirstTimeItIsSeenAgain(): void
+    {
+        $order = $this->order('completed');
+        $sender = app(PurchaseSender::class);
+
+        $sender->send($order, 'payment_completed');
+
+        // the state of an order sent by the previous version: a successful log, no sent marker
+        TrackingPayload::query()->where('order_id', $order->id)->update(['meta_purchase_sent_at' => null, 'ga4_purchase_sent_at' => null]);
+
+        $sender->send($order, 'payment_completed');
+        $this->assertNotNull(TrackingPayload::query()->where('order_id', $order->id)->value('meta_purchase_sent_at'), 'the successful log is turned into the durable marker');
+
+        EventLog::query()->where('order_code', $order->code)->delete();
+        TrackingPayload::query()->where('order_id', $order->id)->update(['meta_purchase_claimed_at' => now()->subHour(), 'ga4_purchase_claimed_at' => now()->subHour()]);
+        $sender->send($order, 'payment_completed');
+
+        $this->assertSame(1, $this->httpCalls('graph.facebook.com'));
+        $this->assertSame(1, $this->httpCalls('google-analytics.com'));
+    }
+
+    public function testAFailedSendNeverSetsTheSentMarker(): void
+    {
+        $this->metaResponses = [Http::response(['error' => 'x'], 500)];
+        $order = $this->order('completed');
+
+        app(PurchaseSender::class)->send($order, 'payment_completed');
+
+        $this->assertNull(TrackingPayload::query()->where('order_id', $order->id)->value('meta_purchase_sent_at'), 'a failure stays retryable');
+        $this->assertNotNull(TrackingPayload::query()->where('order_id', $order->id)->value('ga4_purchase_sent_at'), 'the other destination is independent');
+    }
+
     /* ============================================================== the browser copy and Meta's deduplication window */
+
+    public function testTheBrowserDedupWindowStillHoldsWhenTheServerPurchaseLogsWereDeleted(): void
+    {
+        $eligibility = app(PurchaseEligibility::class);
+        $order = $this->order('completed');
+
+        app(PurchaseClaims::class)->markSent($order, 'meta');
+        TrackingPayload::query()->where('order_id', $order->id)->update(['meta_purchase_sent_at' => now()->subSeconds($eligibility->safeDedupWindowSeconds() + 600)]);
+        EventLog::query()->where('order_code', $order->code)->delete();
+
+        $this->assertSame('meta_dedup_window_elapsed', $eligibility->decide($order, 'browser')->reason, 'the durable marker, not a deletable log, dates the server Purchase');
+    }
 
     public function testALateBrowserCopyIsNeverSentOnceMetaCouldNoLongerPairItWithTheServerPurchase(): void
     {
